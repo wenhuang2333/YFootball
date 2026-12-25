@@ -245,7 +245,7 @@ void FSimMatchWorld::BeginReception(FSimPlayer& P, bool Expected)
     const float Ready = Expected ? (A.Traits.OneTouch ? .28f : .51f) : 1.f;
     P.DecisionTimer =
         std::max(.025f, Diff.ReactionSec * (1.38f - .69f * Reading) * Ready * (1.28f - .53f * Tempo));
-    AI.PreScanned = Expected;
+    AI.PreScannedPlayer = Expected ? P.Index : -1;
     AI.Choices[P.Index] = {};
 }
 
@@ -304,7 +304,7 @@ void FSimMatchWorld::PlanTeams(float Dt)
         AI.Owner = Owner;
         AI.LastTouch = Ball.LastTouchPlayerIdx;
         AI.OnBall = 0;
-        if (Owner < 0) AI.PreScanned = false;
+        if (Owner < 0) AI.PreScannedPlayer = -1;
     }
     if (Owner >= 0) AI.OnBall += Dt;
     for (auto& Plan : AI.Team)

@@ -176,7 +176,7 @@ namespace YSim
         int ShapeIn = 0;
         float Transition = 0, OnBall = 0, ManualLock = 0;
         float ReboundTime = 0; // response to a block, post or crossbar, independent of shot credit
-        bool PreScanned = false;
+        int PreScannedPlayer = -1;
         unsigned DecisionSerial = 0;
     };
 }
