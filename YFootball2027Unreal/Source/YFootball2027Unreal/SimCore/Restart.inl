@@ -277,6 +277,7 @@ void FSimMatchWorld::ReleaseThrow(FSimPlayer& P)
 {
     // Select an actual outlet, with a short two-handed flight from above head height.
     auto Choice=ReadPlay(P,GetDifficultyParams(Config.DifficultyTier),ESetPieceType::ThrowIn);
+    RecordDecision(P.Index,Choice,EDecisionContext::Restart);
     int Target=-1;
     float Best=1e6f;
     for (const auto& A:Players)
