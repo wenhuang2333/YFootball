@@ -51,9 +51,9 @@ int main(int argc,char** argv)
                 return 3;
             }
             const auto& c=event->Proposed;
-            std::printf("{\"kind\":\"decision\",\"serial\":%u,\"step\":%d,\"half\":%d,\"clock_ticks\":%d,\"actor\":%d,\"context\":%d,\"action\":%d,\"receiver\":%d,\"score\":%.6f,\"safety\":%.6f,\"power\":%.6f,\"target\":[%.6f,%.6f,%.6f],\"ball\":[%.6f,%.6f,%.6f]}\n",
+            std::printf("{\"kind\":\"decision\",\"serial\":%u,\"step\":%d,\"half\":%d,\"clock_ticks\":%d,\"actor\":%d,\"context\":%d,\"action\":%d,\"receiver\":%d,\"score\":%.6f,\"safety\":%.6f,\"power\":%.6f,\"skill\":%u,\"chip\":%s,\"target\":[%.6f,%.6f,%.6f],\"ball\":[%.6f,%.6f,%.6f]}\n",
                 event->Serial,steps,event->Half,event->ClockTicks,event->Actor,int(event->Context),
-                int(c.Action),c.Receiver,c.Score,c.Safety,c.Power,c.Target.X,c.Target.Y,c.Target.Z,
+                int(c.Action),c.Receiver,c.Score,c.Safety,c.Power,unsigned(c.Skill),c.Chip?"true":"false",c.Target.X,c.Target.Y,c.Target.Z,
                 event->BallPosition.X,event->BallPosition.Y,event->BallPosition.Z);
         }
     }
