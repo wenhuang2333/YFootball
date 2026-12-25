@@ -209,12 +209,21 @@ uint32_t FSimMatchWorld::OffsideAtRelease(const FSimPlayer& Passer) const
     return Mask;
 }
 
+void FSimMatchWorld::RecordDecision(int Actor, const FBallChoice& Proposed, EDecisionContext Context)
+{
+    const unsigned Serial = ++AI.DecisionSerial;
+    AI.DecisionHistory[Serial % AI.DecisionHistory.size()] =
+        {Serial, Actor, Half, Clock().Ticks, Context, Ball.Pos, Proposed};
+}
+
 void FSimMatchWorld::ResetPlay()
 {
     // Clear stale plans, delayed assist credit and offside snapshots at stoppages.
     const auto Sequence = AI.DecisionSerial;
     const auto Turnovers = AI.Turnovers;
+    const auto History = AI.DecisionHistory;
     AI = {};
+    AI.DecisionHistory = History;
     AI.DecisionSerial = Sequence;
     AI.Turnovers = Turnovers;
     LatchedInput = {};

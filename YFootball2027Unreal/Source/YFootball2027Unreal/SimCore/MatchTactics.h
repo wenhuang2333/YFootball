@@ -163,6 +163,15 @@ namespace YSim
         int ExchangeCount = 0, Recycles = 0;
         float HighWater = -PitchHalfX;
     };
+    enum class EDecisionContext : uint8_t { OpenPlay, Restart, Header, Keeper };
+    struct FDecisionEvent
+    {
+        unsigned Serial = 0;
+        int Actor = -1, Half = 0, ClockTicks = 0;
+        EDecisionContext Context = EDecisionContext::OpenPlay;
+        Vec3 BallPosition;
+        FBallChoice Proposed;
+    };
     struct FTacticalState
     {
         std::array<FTeamPlan, 2> Team{};
@@ -178,5 +187,6 @@ namespace YSim
         float ReboundTime = 0; // response to a block, post or crossbar, independent of shot credit
         int PreScannedPlayer = -1;
         unsigned DecisionSerial = 0;
+        std::array<FDecisionEvent, 64> DecisionHistory{};
     };
 }

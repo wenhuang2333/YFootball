@@ -422,6 +422,13 @@ namespace YSim
 		FSimMatchConfig Config;
         // Fixed-size intentions for replays and tests. Never used as a ball constraint.
         const FTacticalState& GetTacticalState() const { return AI; }
+        const FDecisionEvent* DecisionAt(unsigned Serial) const
+        {
+            if (!Serial || Serial > AI.DecisionSerial || AI.DecisionSerial - Serial >= AI.DecisionHistory.size())
+                return nullptr;
+            const auto& Event = AI.DecisionHistory[Serial % AI.DecisionHistory.size()];
+            return Event.Serial == Serial ? &Event : nullptr;
+        }
         EMatchPhase Phase = EMatchPhase::KickOffWait;
 		ESetPieceType SetPieceType = ESetPieceType::KickOff;
 		int32_t SetPieceTeam = 0;
@@ -574,6 +581,7 @@ namespace YSim
         // reset the attacking side's eligibility for the rebound.
         uint32_t OffsideMask = 0;
         FTacticalState AI;
+        void RecordDecision(int Actor, const FBallChoice& Proposed, EDecisionContext Context);
         void ResetPlay();
         void PlanTeams(float Dt);
         void AssignShape(int Team);
