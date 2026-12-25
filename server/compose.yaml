@@ -1,0 +1,51 @@
+services:
+  redis:
+    image: redis:7-alpine
+    command: ["redis-server", "--maxmemory", "128mb", "--maxmemory-policy", "allkeys-lru"]
+    restart: unless-stopped
+  transcoder:
+    build: ./football-server
+    entrypoint: ["/app/transcoder"]
+    restart: unless-stopped
+    environment:
+      REDIS_URL: redis://redis:6379/0
+    volumes:
+      - media:/app/data
+    cpus: 1
+    mem_limit: 768m
+  db:
+    image: postgres:16
+    environment:
+      POSTGRES_DB: yfootball
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD}
+    volumes:
+      - database:/var/lib/postgresql/data
+      - ./football-server/migrations:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d yfootball"]
+      interval: 4s
+      timeout: 3s
+      retries: 20
+  api:
+    build: ./football-server
+    environment:
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:?set ADMIN_PASSWORD}
+      GAME_SERVICE_KEY: ${GAME_SERVICE_KEY:-}
+      DATABASE_URL: "host=db user=postgres dbname=yfootball password=${DB_PASSWORD} sslmode=disable"
+      REDIS_URL: redis://redis:6379/0
+      LISTEN_ADDR: ":12344"
+      GIN_MODE: release
+      SECURE_COOKIE: ${SECURE_COOKIE:-0}
+    depends_on:
+      db:
+        condition: service_healthy
+    volumes:
+      - media:/app/data
+  web:
+    build: ./admin-web
+    ports:
+      - "127.0.0.1:5173:80"
+    depends_on: [api]
+volumes:
+  database:
+  media:

@@ -1,0 +1,681 @@
+<!doctype html>
+<html lang="zh-Hans">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>比赛观察室 · YFootball 2027</title>
+<style>
+*{box-sizing:border-box}
+:root{color-scheme:dark;--bg:#0d1519;--panel:#162226;--line:#304043;--faint:#a8bab9;--text:#f0f4ec;--home:#ff9a77;--away:#78c9ff;--key:#d8f777;--mute:#748887}
+body{margin:0;color:var(--text);background:radial-gradient(850px 480px at 70% -14%,#233938,transparent),var(--bg);font:14px/1.55 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;font-variant-numeric:tabular-nums}button,select{color:inherit;font:inherit;border:1px solid var(--line);padding:.48em .86em;background:#1a2a2e;cursor:pointer;border-radius:8px;white-space:nowrap;transition:background-color .15s}button:hover,select:hover{background:#34494c}button:focus-visible,select:focus-visible,input:focus-visible,summary:focus-visible{outline:2px solid var(--key);outline-offset:2px}button[disabled]{opacity:.36;cursor:default}button.on,button.on:hover{background:var(--key);color:#1a2913;border-color:transparent;font-weight:700}
+main{max-width:1392px;padding:25px 38px 56px;margin:auto}header,.head,.teams,.transport,.tools,.tabs,.events,.legend,.split,.chips{display:flex;align-items:center;gap:10px;flex-wrap:wrap}header{justify-content:space-between;margin-bottom:20px}.logo{background:var(--key);color:#142116;display:grid;place-items:center;width:44px;height:44px;border-radius:11px;font:italic 900 22px Arial,sans-serif;letter-spacing:-2px}h1,h2,h3,p{margin:0}h1{font-size:24px;font-weight:650;line-height:1.2;letter-spacing:.5px}h2{font-size:18px;font-weight:620}h3{font-size:15px}p{color:var(--faint)}.tiny,.legend,small,footer{color:var(--faint);font-size:12px}.small{font-size:13px}.overline{color:var(--faint);font:600 10px/1.2 Arial;letter-spacing:2px;margin:0 0 4px}.tiny b,small b{color:var(--text)}.head{gap:14px}.chip,.count{border-radius:5px;padding:3px 8px;background:#263738;font-weight:550;font-size:12px}.chip{color:var(--key)}
+nav{padding-bottom:16px}.tabs{gap:7px}.tabs button{border:1px solid #35474a;color:#cbdbd8;background:transparent;font-size:13px;padding:7px 14px}.tabs button:hover{background:#213336}.tabs button.on,.tabs button.on:hover{color:#10210c;background:var(--key);border-color:var(--key)}.tabs button:last-child{margin-left:auto}.tabs button:last-child:not(.on){border-style:dashed}.viewer{display:grid;grid-template-columns:minmax(0,1fr) minmax(300px,352px);gap:16px}.card{background:var(--panel);border:1px solid var(--line);border-radius:16px;min-width:0;overflow:hidden}.flat{padding:18px 20px}.field{padding:0 14px 14px}
+.teams{display:grid;grid-template-columns:1fr auto 1fr;gap:20px;margin:14px 10px 12px}.team{min-width:0;font-weight:600;font-size:15px}.team.right{text-align:right}.team small{display:block;font-weight:400}.red{color:var(--home)}.blue{color:var(--away)}.green{color:var(--key)}.score{font:700 26px/1.1 ui-rounded,system-ui;text-align:center;word-spacing:7px}.score time{display:block;font-size:13px;color:var(--key);font-family:ui-monospace,monospace;margin-top:4px;word-spacing:0}.canvas{background:#114537;overflow:hidden;border-radius:10px}svg{display:block;width:100%}svg text{font-family:ui-rounded,system-ui,sans-serif;pointer-events:none}.player{cursor:pointer}.player:hover circle.base{stroke-width:.48}.legend{gap:14px;margin:10px 4px 0}.key{display:inline-block;vertical-align:-1px;width:10px;height:10px;border:1.5px solid #d9f3e5;border-radius:50%;margin-right:5px}.key.ball{background:#fff7cd;border-color:#fff9cc}.key.sq{border-radius:1px;border-color:#f8cf67;transform:rotate(45deg);width:9px;height:9px}.key.dash{border:1.5px dashed #e7ebcc}.key.line{border-radius:0;width:16px;height:1px;border:0;border-top:2px dashed #ddfc86;vertical-align:3px}
+.transport{gap:6px;flex-wrap:nowrap}.transport>*{flex-shrink:0}.transport button{min-width:37px}.transport button.on{min-width:68px}.transport .stamp{font:500 12px ui-monospace,monospace;color:var(--faint);margin-left:auto}.slider{position:relative;display:flex;align-items:center;margin:7px 0 11px;height:22px}.slider input{width:100%;margin:0;accent-color:var(--key);cursor:pointer;z-index:1}#marks{position:absolute;inset:0 8px}#marks i{position:absolute;top:20px;height:4px;border-left:2px solid var(--home)}#marks i.visitors{border-color:var(--away)}
+.events{border-top:1px solid var(--line);margin-top:13px;padding:12px 0 0;gap:6px}.events button{font-size:12px;padding:.5em .8em}.events .tiny{margin-right:4px}.split{justify-content:space-between;gap:7px}.panel{display:flex;flex-direction:column;gap:0}.panel>section{padding:16px 18px;border-bottom:1px solid var(--line)}.panel>section:last-child{border:0}.title{font-size:20px;margin:4px 0}.desc{min-height:42px;color:#c4d0cd;font-size:13px;line-height:1.65}.bar{display:flex;gap:3px;overflow:hidden;border-radius:5px;height:6px;background:#34474c;margin:7px 0 7px}.bar div{background:var(--home);width:50%}.bar div+div{background:var(--away);flex:1}.bar-label{margin-top:11px}.bar-label strong{font-size:14px}dl{display:grid;grid-template-columns:auto 1fr;gap:8px 14px;margin:12px 0 1px}dt{color:var(--faint);font-size:13px}dd{text-align:right;margin:0;font-size:13px;font-weight:550;overflow-wrap:anywhere}.race{display:grid;grid-template-columns:1fr 1fr;gap:12px}.race>div{min-width:0;background:#101c20;border-radius:9px;padding:9px 11px}.race b,.race small{display:block;text-overflow:ellipsis;overflow:hidden;white-space:nowrap}.race b{margin-bottom:2px;font-size:13px}.race small{font-size:11.5px}.race .gap{margin-top:10px}.insight{font-size:13px;color:#c4d0cd;padding-top:10px}.row{display:grid;grid-template-columns:1fr 1.4fr 1fr;text-align:center;align-items:center;gap:8px;padding:3px 0;font-size:13px}.row span:first-child{text-align:left}.row span:last-child{text-align:right}.row span:nth-child(2){font-size:12px;color:var(--faint)}.row b{font-weight:600}.row.pct{font-size:18px;font-weight:600}.row.pct span:nth-child(2){font-weight:450}
+#player{min-height:19px;margin:6px 4px 0;font-size:12px}#player strong{font-weight:650}.context{margin:12px 4px 23px;line-height:1.75}.lower{display:grid;grid-template-columns:1fr 1fr;gap:16px}.note{margin-top:9px;font-size:12px}.table{overflow:auto;margin-top:10px}table{width:100%;border-collapse:collapse;text-align:right;white-space:nowrap;font-size:13px}tr+tr{border-top:1px solid #2b3b3e}td,th{padding:8px 5px}td:first-child,th:first-child{text-align:left}th{color:var(--faint);font-weight:400;font-size:12px}td em{font-style:normal;color:var(--key)}.numeric{font:600 27px/1.15 ui-rounded,system-ui}.pictures{display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin-top:13px}.pictures a{min-width:0;text-decoration:none;color:var(--faint);font-size:12px}img{display:block;width:100%;border-radius:9px;margin-bottom:4px}a{color:var(--key);text-underline-offset:4px}.actual{margin-top:16px}details{margin:18px 0 12px;color:var(--faint);border-top:1px solid var(--line);padding-top:16px;font-size:13px}summary{font-weight:600;cursor:pointer;color:var(--text)}details p{margin:9px 0}footer{margin-top:22px}footer a{margin-right:18px}label{user-select:none;cursor:pointer}input[type=checkbox]{accent-color:var(--key);vertical-align:middle}
+@media(min-width:1420px){.panel>section{padding:20px}.panel{justify-content:space-between}.field{padding:0 18px 17px}}
+@media(max-width:1090px){main{padding:20px}.viewer{grid-template-columns:minmax(0,1fr) 295px;gap:12px}.panel>section{padding:13px}.race{gap:7px}.field{display:flex;flex-direction:column;justify-content:center}.teams{gap:10px}.lower{gap:12px}.flat{padding:17px}.legend{gap:10px}.team{font-size:14px}}
+@media(max-width:900px){.viewer,.lower{grid-template-columns:1fr}.panel{display:grid;grid-template-columns:1fr 1fr}.panel>section{padding:17px}.panel>section:nth-child(odd){border-right:1px solid var(--line)}.panel>section:nth-last-child(2){border-bottom:0}.pictures{grid-template-columns:1fr 1fr}.tabs button:last-child{margin-left:0}}
+@media(max-width:600px){main{padding:14px 10px 25px}.logo{width:37px;height:37px;font-size:18px}header{margin:4px 2px 15px}h1{font-size:20px}.tools .tiny,.label-no,.events span,.transport .stamp,#sampleType{display:none}.tabs{gap:5px}.tabs button{font-size:12px;padding:6px 9px}.field{padding:0 8px 10px}.teams{margin:12px 4px;gap:4px}.team{font-size:12px}.team small{font-size:10px}.score{font-size:21px}.score time{font-size:11px}.panel,.pictures{display:block}.panel>section{padding:14px}.panel>section:nth-child(odd){border-right:0}.panel>section:nth-last-child(2){border-bottom:1px solid var(--line)}.transport{justify-content:space-between;gap:4px}.transport button,.transport select{padding:.48em .6em;font-size:12px;min-width:31px}.transport button.on{min-width:55px}.legend{font-size:11px;gap:8px}.events{gap:5px}.events button{font-size:11px;padding:6px 7px}.flat{padding:14px}.table td,.table th{padding:6px 4px;font-size:12px}.pictures a{display:block;margin:10px 0}.context{font-size:11px}.race b{font-size:14px}.overline{font-size:9px}#player{line-height:1.55}.events button{flex-grow:1}}
+#posLine{margin:14px 7px 0}#posLine .tiny{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:11px}
+#posLine canvas{width:100%;height:9px;display:block;background:#283337;border-radius:3px;cursor:pointer}
+#posLine b{font-weight:500}#posLine .red{color:var(--home)}#posLine .blue{color:var(--away)}
+#resolve{font-size:12px;margin-top:12px;padding:6px 10px;color:var(--key)}#resolve[hidden]{display:none}
+#posLine div+div{position:relative;margin-top:6px}#needle{position:absolute;width:2px;border-radius:2px;top:-2px;height:13px;background:#fff;box-shadow:0 0 3px #000;pointer-events:none}
+#pressureTest{margin-top:16px}#pressureTest table{font-variant-numeric:tabular-nums}#pressureTest h2{margin-bottom:10px}
+@media(max-width:600px){#posLine .tiny{gap:7px}#pressureTest .table,#flowTest .table,#outletsTest .table,#forecastTest .table{overflow-x:auto}}
+#profile{grid-column:1/-1;font-size:12px}#profile .split{margin-bottom:6px}#profile .numbers{display:grid;grid-template-columns:repeat(3,1fr);gap:7px 14px;margin:10px 0 0}#profile .numbers span{display:flex;justify-content:space-between;gap:3px;border-bottom:1px solid var(--line);padding:0 0 4px;color:var(--faint)}#profile .numbers b{font-weight:600;color:var(--text)}#profile .tiny{line-height:1.65}
+@media(min-width:601px) and (max-width:900px){.panel>section#profile{border-right:0;border-top:1px solid var(--line)}#profile .numbers{grid-template-columns:repeat(6,1fr)}}
+.transport .stamp{text-decoration:underline dotted #65817e;text-underline-offset:4px}.transport .stamp:hover{color:var(--key)}
+@media(min-width:1280px){.events{gap:4px}.events button{padding:.48em .53em}}
+.canvas{position:relative}
+#photoLayer{position:absolute;inset:0;padding:0;border:0;border-radius:0;background:#071012;width:100%;height:100%}
+#photoLayer img{display:block;width:100%;height:100%;object-fit:contain;border-radius:0;margin:0}
+#photoTools:not([hidden]){display:flex;align-items:center;flex-wrap:wrap;gap:6px 10px;margin:10px 4px 0}
+#photoTools button,.pictures button{font-size:12px;color:var(--key);padding:5px 9px}
+#photoTools button[aria-pressed=true]{background:var(--key);color:#10210c}
+#photoTools span{overflow-wrap:anywhere}
+#reel{max-width:100%;margin-left:auto;color:var(--key);font:inherit;padding:5px 8px;border-radius:8px}
+#filmNotes:not([hidden]){display:flex;align-items:center;gap:10px;font-size:13px;line-height:1.65;background:#102022;border-radius:8px;margin:8px 4px 0;padding:9px 10px}
+#again{color:var(--key);padding:5px 9px;font-size:12px;flex:none}
+@media(max-width:700px){#reel{margin-left:0}#filmNotes:not([hidden]){align-items:start}}
+.pictures article{min-width:0}.pictures article a{display:block}
+.pictures .split{margin-top:5px;gap:5px}.pictures .split a{margin:0}
+@media(max-width:600px){.pictures article{margin:16px 0}.pictures article a{margin:0}}
+</style></head>
+<body><main>
+<header>
+<div class="head"><div class="logo">YF</div><div><div class="overline">YFOOTBALL 2027　/　MATCH LAB</div><h1>比赛观察室</h1></div></div>
+<div class="tools"><button id="zoom" class="small" aria-pressed="false">局部放大</button><span id="sampleType" class="tiny"></span><label class="small"><input id="arrows" type="checkbox" checked> 战术标记</label><label class="small"><input id="runs" type="checkbox" checked> 跑动轨迹</label></div>
+</header>
+<nav class="tabs" id="tabs" aria-label="选择比赛"></nav>
+<div class="viewer">
+<section class="card field">
+<div class="teams"><div class="team"><span class="red" id="home"></span><small id="homephase"></small></div>
+<div class="score"><span id="score"></span><time id="clock"></time></div>
+<div class="team right"><span class="blue" id="away"></span><small id="awayphase"></small></div></div>
+<div class="canvas">
+<svg id="pitch" viewBox="-56 -36.5 112 73" role="group" aria-label="俯视球场，两队球员位置和足球运动轨迹">
+<defs>
+<pattern id="grass" width="17.5" height="68" patternUnits="userSpaceOnUse" x="-52.5" y="-34"><rect width="17.5" height="68" fill="#19634d"/><rect width="8.75" height="68" fill="#1c6952"/></pattern>
+<radialGradient id="lit" r="73%"><stop stop-color="#74b254" stop-opacity=".13"/><stop offset=".93" stop-color="#001910" stop-opacity=".17"/></radialGradient>
+<pattern id="grid" width=".52" height=".52" patternUnits="userSpaceOnUse"><path d="M.52 0H0V.52" fill="none" stroke="#d3e9e3" stroke-width=".07"/></pattern>
+<g id="half"><rect x="-52.5" y="-20.16" width="16.5" height="40.32"/><rect x="-52.5" y="-9.16" width="5.5" height="18.32"/>
+<circle cx="-41.5" cy="0" r=".21" fill="#d9efda"/><path d="M-36-7.31A9.15 9.15 0 0 1-36 7.31 M-52.5 -33a1 1 0 0 0 1-1 M-52.5 33a1 1 0 0 1 1 1"/>
+<rect x="-54.6" y="-3.66" width="2.1" height="7.32" fill="url(#grid)" stroke="#dfeee6" stroke-width=".22"/></g>
+<marker id="tip" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="4.4" markerHeight="4.4" orient="auto"><path d="M0 0L10 5L0 10z" fill="#ddfc86"/></marker>
+</defs>
+<rect x="-52.5" y="-34" width="105" height="68" fill="url(#grass)"/>
+<rect x="-52.5" y="-34" width="105" height="68" fill="url(#lit)"/>
+<g fill="none" stroke="#d6efdd" stroke-opacity=".62" stroke-width=".155"><rect x="-52.5" y="-34" width="105" height="68"/><path d="M0-34V34"/><circle r="9.15"/><circle r=".23" fill="#d9efda"/><use href="#half"/><use href="#half" transform="scale(-1,1)"/></g>
+<g id="traces"></g><g id="link"></g><g id="players"></g><g id="ball"></g></svg>
+<button id="photoLayer" type="button" aria-label="返回同一时刻战术板" hidden></button>
+</div>
+<div id="photoTools" class="tiny" hidden>
+<button id="comparePhoto" aria-pressed="false" aria-controls="photoLayer">定位实拍</button>
+<button id="nextPhoto">下一张 ›</button><button id="fromPhoto" hidden></button><span id="photoTime"></span>
+<select id="reel" aria-label="慢放实机中的一次攻防回合" hidden></select>
+</div>
+<div id="filmNotes" hidden><button id="again">再看一遍</button><span id="caption" aria-live="polite"></span></div>
+<div class="legend"><span><i class="key ball"></i>球</span><span><i class="key"></i>第一点</span><span><i class="key dash"></i>第二点保护</span><span><i class="key sq"></i>预判位置</span><span><i class="key line"></i>处理意图</span></div>
+<p id="player"></p>
+<div id="posLine"><div class="tiny"><span>即时球权</span><b class="red">主队</b><b class="blue">客队</b><b style="color:#e7c774">争抢</b><span>浅色为先手，深灰为死球</span></div>
+<div><canvas id="controlStrip" height="1" title="点击跳转，或拖动下方进度条" aria-label="全场即时球权分布"></canvas><i id="needle"></i></div></div>
+<div class="slider"><div id="marks"></div><input aria-label="比赛进度" type="range" min="0" max="100" value="0" id="seek"></div>
+<div class="transport"><button id="play" class="on">播放</button><button id="prev" aria-label="上一采样点" title="上一采样点">‹</button><button id="next" aria-label="下一采样点" title="下一采样点">›</button><button id="back">退 3 秒</button><button id="start">开球</button>
+<a id="index" class="stamp" title="定位到当前采样点，可复制这个链接"></a><select id="speed" aria-label="回放速度"><option value=".25">0.25 ×</option><option value=".5">0.5 ×</option><option value="1" selected>1 ×</option><option value="2">2 ×</option><option value="4">4 ×</option><option value="8">8 ×</option></select>
+</div><div class="events" id="events"><span class="tiny">定位下一次</span></div></section>
+<aside class="card panel">
+<section><div class="split"><div class="overline">POSSESSION　/　球权</div><span class="chip" id="tag"></span></div>
+<h2 class="title" id="state"></h2><p class="desc" id="desc"></p>
+<div id="edge"><div class="split bar-label"><strong class="red" id="hshare"></strong><span class="tiny">即时争球优势</span><strong class="blue" id="ashare"></strong></div><div class="bar"><div id="share"></div><div></div></div><p class="tiny">根据球路与球员状态估计，数值不代表实际胜率。</p></div></section>
+<section><div class="race" id="race"></div><div class="insight" id="read"></div></section>
+<section><div class="split"><h3>本次处理</h3><span class="count" id="action"></span></div><dl id="details"></dl></section>
+<section><div class="row pct"><span class="red" id="hp"></span><span>控球率</span><span class="blue" id="ap"></span></div><div id="stats"></div><p class="tiny" id="unsettled"></p><button id="resolve" hidden>看谁控稳 →</button></section>
+<section id="profile" hidden></section>
+</aside></div>
+<p class="context tiny" id="context"></p>
+<div class="lower"><section class="card flat"><div class="split"><h2>改造前后</h2><span class="count">48 组配对</span></div><div class="table" id="compare"></div><p class="note">同一对局使用相同阵容、阵型、难度和种子。次数按单队每场取均值，成功率按全部传球加权。停球时间仅统计活球中球速低于 0.5 米/秒、无人持球的部分。</p></section>
+<section class="card flat"><div class="split"><h2>教练对打法的影响</h2><span class="count">每种 24 场</span></div><div class="table" id="styles"></div><p class="note">只切换主队打法，客队保持均衡。高球和传中仅计运动战脚下出球。宽度按持球时最外侧两名非门将球员的横向距离计算。</p><p class="note" id="knobs"></p></section></div>
+<section class="card flat actual" id="transitionTest" hidden></section>
+<section class="card flat actual" id="forecastTest" hidden></section>
+<section class="card flat actual" id="flowTest" hidden></section>
+<section class="card flat actual" id="outletsTest" hidden></section>
+<section class="card flat" id="pressureTest" hidden></section>
+<section class="card flat actual" id="matchup" hidden></section>
+<div class="actual card flat" id="shots" hidden></div>
+<details><summary>如何读这张战术板</summary>
+<p>上半场主队向右进攻，下半场双方换边。选择局部放大，画面会跟随球的位置。10 分钟实机的“回合慢放”会以四分之一速度重放一段战术记录，到关键结果时停下并说明。可用“再看一遍”重复比较。实机记录可以定位离当前采样点最近的截图，点照片可切回对应的战术板，也可以返回原来的时刻。每张图都使用截图时或之前最近的一次战术采样，球和动作会有少量时间差。数字为场上球员的位置序号，点击球员可跟踪其职责与体力。按空格播放或暂停，方向键逐个采样点移动。上方色带显示每个采样点的即时判断，金色包括仍有一方占优的争抢。进度条下方的短线表示进球。点选事件会跳到下一个对应的采样点，连续点击可循环查找。“护球告急”表示球还在持球人脚下，对手已占先手。球权未定时，点“看谁控稳”跳到下一次记录到的稳定控制或死球，再点一次就能返回。</p>
+<p>球员观察显示开球时的属性，按位置、近身争抢和空中争夺选取。位置系数表示位置适应对能力的影响。左侧体力随比赛更新。浅色实圈是本方争第一点的候选球员，虚圈是第二点保护者。菱形代表预计可争球的位置，短线连接双方各自的接近点。绿色虚线表示传球、射门或带球意图，实际球路会受脚法、封堵和反弹影响。标为“追赶”的球员按当前预测无法在可争范围内及时赶到。</p>
+<p>即时优势由到球时间、飞行高度、身体条件和受压状态共同决定。最后一次触球单独记录，双方争抢不会凭空增加控球时间。只有稳定控制以及优势明确的有目标传递计入控球率，未定时间另列。死球期间停止累计控球时间。新版实机和模拟记录会在 45 或 90 分钟旁另列正在进行的补时。页面按约每秒 10 次记录重放，极短事件可能位于两个采样点之间。模拟器按每秒 60 次更新，物理球路按每秒 120 次积分。</p>
+<p id="scope"></p></details>
+<footer><a href="summary.json">汇总数据</a><a href="checks/scenarios.log">场景检查</a><a href="current.csv">逐场数据</a><a href="styles.csv">战术对照</a><a href="legacy.csv">改造前数据</a></footer>
+</main>
+<script id="dataset" type="application/json">/* MATCH_DATA */</script>
+<script>
+'use strict';
+const $=id=>document.getElementById(id);
+const {games,stats}=JSON.parse($('dataset').textContent);
+const set=(id,txt)=>$(id).textContent=txt;
+const html=(id,txt)=>$(id).innerHTML=txt;
+const esc=v=>String(v).replace(/[&<>"']/g,k=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[k]));
+const tm=['主队','客队'], teams=['#ff9974','#78c9ff'],ink=['#3f180e','#082942'];
+const phases=['后场组织','推进','前场进攻','快速反击','丢球反抢','回收落位','阵地防守','争夺球权'];
+const stages=['等待开球','比赛中','进球','定位球','中场休息','全场结束'];
+const jobs=['保持阵型','接应','冲击身后','外线套上','内线插上','包抄前点','包抄后点','埋伏倒三角','留守保护','上抢','协防保护','跟人','迎球接应','截击','追球','持球','传后前插','守第二点','防线间接应'];
+const actions=['观察中','带球','护球','突破','传球','回做 / 摆渡','直塞','转移','高球','传中','倒三角','解围','射门','挑射'];
+const kinds=['死球','脚下控制','门将抱球','地面传递','未控稳','身体对抗','空中球','射门在途','反弹球'];
+const fieldPos=['门将','中后卫','左后卫','右后卫','后腰','中前卫','前腰','左前卫','右前卫','左边锋','右边锋','影锋','中锋'];
+const posNames=Object.fromEntries('GK CB LB RB DMF CMF AMF LMF RMF LWF RWF SS CF'.split(' ').map((p,i)=>[p,fieldPos[i]]));
+const team=i=>i<0?-1:Math.floor(i/11), no=i=>i%11+1;
+const player=(f,i)=>[f[28+4*i]/10,f[29+4*i]/10], ball=f=>[f[7]/10,f[8]/10], job=(f,i)=>f[30+4*i];
+const colors=i=>i<11?'red':'blue';
+const clockLabel=(m,s)=>[m,s].map(n=>String(n).padStart(2,'0')).join(':');
+const minute=f=>clockLabel(Math.floor(f[0]/100),Math.floor(f[0]%100*.6))+
+ (f[143]>0&&f[2]!==5&&f[2]!==4?' +'+clockLabel(Math.floor(f[143]/60),f[143]%60):'');
+const stateName=(f)=>f[2]!==1?stages[f[2]]:kinds[f[116]]||'比赛中';
+const digits=(n,d=1)=>Number(n).toFixed(d);
+let data,frames,n=0,running=false,picked=-1,legacy=false,isUE=false,queue={},prior=0,partial=0;
+const name=(i)=>i<0?'无人':data.players[i][0];
+const label=(i)=>i<0?'—':'<span class="'+colors(i)+'">'+no(i)+' · '+esc(name(i))+'</span>';
+const title=(i)=>i<0?'无':tm[team(i)]+' '+no(i)+' 号';
+const point=(p,q,color,width,dash='',tip=false)=>'<line x1="'+p[0]+'" y1="'+p[1]+'" x2="'+q[0]+'" y2="'+q[1]+'" stroke="'+color+'" stroke-width="'+width+'" stroke-dasharray="'+dash+'" stroke-linecap="round" '+(tip?'marker-end="url(#tip)"':'')+'/>';
+let zoomed=false;
+function draw(f){
+ let marks='',lines='',trail='',people=[],b=ball(f),live=f[2]===1,ai=live&&!legacy,active=$('arrows').checked;
+ const small=window.innerWidth<550;
+ // Zoom the geometry without displacing either player in a challenge.
+ const scale=zoomed?3.6:1,w=112/scale,h=73/scale;
+ const cx=Math.max(-56+w/2,Math.min(56-w/2,b[0])),cy=Math.max(-36.5+h/2,Math.min(36.5-h/2,b[1]));
+ $('pitch').setAttribute('viewBox',[cx-w/2,cy-h/2,w,h].join(' '));
+ if($('runs').checked&&live){
+  for(let i=-1;i<22;i++){
+   if(i>=0 && job(f,i)<0)continue;
+   let path=[],last=null;
+   for(let k=n;k>=Math.max(0,n-(i<0?7:10));k--){
+    const row=frames[k],a=i<0?ball(row):player(row,i);
+    if(row[2]!==1 || (last&&Math.hypot(a[0]-last[0],a[1]-last[1])>6))break;
+    path.push(a.join(','));last=a;
+   }
+   if(path.length>1)trail+='<polyline points="'+path.join(' ')+'" fill="none" stroke="'+(i<0?'#fff6c9':teams[team(i)])+'" stroke-opacity="'+(i<0?.68:.43)+'" stroke-width="'+(i<0?.27:.35)+'" stroke-linecap="round"/>';
+  }
+ }
+ if(ai&&active){
+  if(f[5]<0){
+    for(let t=0;t<2;t++){
+      let i=f[121+t],k=133+3*t;
+      if(i>=0)lines+=point(player(f,i),[f[k]/10,f[k+1]/10],teams[t],.23,'.55 .46');
+    }
+    if(f[121]>=0||f[122]>=0)marks+='<path transform="translate('+f[125]/10+' '+f[126]/10+')" d="M0-1.17L1.17 0 0 1.17-1.17 0Z" fill="none" stroke="#ffdf78" stroke-width=".21"/>';
+  }
+  if(f[19]>0&&Math.hypot(f[21]-f[7],f[22]-f[8])>25){
+   let end=[f[21]/10,f[22]/10];
+   lines+=point(b,end,'#ddfc86',.33,'.85 .65',true);
+  }
+ }
+ for(let i=0;i<22;i++){
+  if(job(f,i)<0)continue;
+  let [x,y]=player(f,i),t=team(i),g=i%11===0,r=zoomed?(small?.72:.54):small?1.77:1.38;
+  let first=ai&&f[121+t]===i,second=ai&&f[123+t]===i;
+  const shrink=zoomed?0.38:1;
+  r/=shrink;
+  let tag='<g class="player" data-id="'+i+'" transform="translate('+x+' '+y+') scale('+shrink+')"><title>'+esc(title(i)+'　'+name(i))+'</title>';
+  if(i===picked)tag+='<circle r="'+(r+1.22)+'" fill="none" stroke="#d8f777" stroke-width=".3"/>';
+  if(active &&(first||second))tag+='<circle r="'+(r+.66)+'" fill="none" stroke="'+(second?'#f9ffec':'#fff')+'" stroke-width=".28" stroke-dasharray="'+(second?'.73 .48':'')+'"/>';
+  tag+='<circle r="'+r+'" class="base" fill="'+(g?ink[t]:teams[t])+'" stroke="'+(g?teams[t]:'#09281f')+'" stroke-width="'+(g?.37:.19)+'"/>';
+  tag+='<text text-anchor="middle" y=".57" font-weight="760" font-size="'+(small?1.87:1.58)+'" fill="'+(g?'#fff':ink[t])+'">'+no(i)+'</text></g>';
+  people.push({tag,rank:i===picked?4:i===f[5]?3:first?2:second?1:0});
+ }
+ const z=Math.max(0,f[9]/10-.11),rise=Math.min(z*.69,4);
+ let dot='<g pointer-events="none" transform="translate('+b[0]+' '+b[1]+') scale('+(zoomed?.38:1)+')"><ellipse rx=".99" ry=".67" fill="#032b1c" opacity=".7"/>';
+ if(z>.6)dot+=point([0,0],[0,-rise],'#fff3bb',.13,'.29 .24');
+ dot+='<circle cy="'+(-rise)+'" r="'+((small?1.08:.78)+Math.min(z*.08,.38))+'" stroke="#352b16" stroke-width=".17" fill="#fff8cc"/></g>';
+ html('traces',trail);html('link',lines);html('players',people.sort((a,b)=>a.rank-b.rank).map(a=>a.tag).join(''));html('ball',marks+dot);
+}
+
+const bothCanReach=f=>f[121]>=0&&f[122]>=0&&!f[135]&&!f[138];
+const neitherCanReach=f=>f[5]<0&&(f[121]<0||f[135])&&(f[122]<0||f[138]);
+function explain(f){
+ let live=f[2]===1,stable=f[120],owner=f[5],adv=f[117],kind=f[116],duel=f[119];
+ if(!live)return [stages[f[2]],['站好开球位置，等待皮球开出。','','上一回合已经结束，失球方将在中圈重新开球。','等主罚者出球，再根据新球路安排双方跑位。','双方交换进攻方向，上一轮争夺已清空。','比赛结束。可选择事件或拖动进度条复看。'][f[2]]];
+ if(legacy)return ['原版比赛记录','旧版只提供持球人和最后触球人。未记录的战术推断、职责和控球计时均留空。'];
+ if(kind===2)return ['门将抱稳',tm[team(owner)]+'已经取得控制，门将观察对方站位，寻找出球线路。'];
+ if(kind===5){
+   if(duel&&adv>=0&&adv!==team(owner)){
+     return ['身体对抗',title(owner)+'脚下仍有球，'+title(f[121+adv])+'已经占了先手。防守方还需控稳，双方正准备争第二点。'];
+   }
+   return ['身体对抗',title(owner)+(stable?'仍然控制住球，另一人保护可能出现的第二点。':'脚下有球，但受到近身挑战。双方根据下一次触球准备接应或回追。')];
+ }
+ if(kind===8)return ['门前反弹','球路被改变，双方正在重新判断争抢位置。射门记录与接下来谁能拿球分别计算。'];
+ if(kind===7)return ['射门在途','门将要先守住球门。两队同时准备封堵、补射或清走第二点。'];
+ if(neitherCanReach(f))return ['两队都难赶上','按当前球路，两队都可能来迟。追赶仍在进行，出界归属要等物理事件确认。'];
+ if(kind===6&&n>0&&f[9]<14&&frames[n-1][9]<f[9])return ['高球起脚',duel&&bothCanReach(f)?'球正在升高，双方已根据上升速度判断可能的争顶位置，第二名球员开始保护落点。':'球还在上升，双方正在判断接应或争顶的机会。'];
+ if(kind===6)return [duel&&bothCanReach(f)?'空中争夺':'高球在途',duel&&bothCanReach(f)?'双方都有机会争顶。球员会判断可触球的高度，身后的队友准备接落点。':'依据高度、速度和落点预判先手，来球可以顶出、摆渡，也可以落地再控。'];
+ if(duel&&bothCanReach(f))return [adv<0?'五五开':'双方争抢',adv<0?'双方到球时间接近，暂不判给任何一队。谁先追到、谁先控稳，是两个问题。':tm[adv]+'略占先机，另一队仍有机会截击。尚未把这段时间计为稳定控球。'];
+ if(stable)return [tm[team(owner)]+'控稳',title(owner)+'正在处理球。队友根据空间和球员职责接应，另一队安排上抢和保护。'];
+ if(kind===3)return ['地面传递',adv<0?'球已离脚，双方都在寻找接触位置。':tm[adv]+'更有希望先到球。传球是否成功，仍需等实际触球确认。'];
+ return [owner>=0?'正在停球':'自由球争夺',owner>=0?'球在脚边，尚未完成控制。防守者可以借这段时间逼抢。':'双方按到球所需时间争抢，球路变化会触发重新判断。'];
+}
+// Navigation over the recorded samples only. Stop at restarts and never
+// use the later result in the live estimate or player duties.
+let bookmark=null;
+$('resolve').onclick=()=>{
+ if(bookmark){
+   const origin=bookmark.from;
+   bookmark=null;
+   seek(origin);
+   return;
+ }
+ let end=n+1;
+ while(end<frames.length-1&&frames[end][2]===1&&!frames[end][120])end++;
+ bookmark={from:n,to:end};
+ seek(end);
+};
+const attributeNames='视野 停球 短传 长传 直塞 控球 跑位 射门 速度 爆发 传中 抢断 拦截 防守意识 力量 平衡 头球 弹跳 门将意识 接球 反应 覆盖'.split(' ');
+function profile(f,i){
+ const metrics=data.profiles?.[i];
+ $('profile').hidden=!metrics;
+ if(!metrics)return;
+ const [,pos,role]=data.players[i];
+ const full=metrics.length===24;
+ const detail=['','禁区狐狸','自由边锋','古典十号','指挥官','后插上'][metrics[23]];
+ const base=['均衡','前插','留守','组织',pos==='RB'||pos==='LB'?'边路助攻':'拉开边路',pos==='CF'?'支点':'后场组织','上抢','清道夫门将'][role];
+ const zone=posNames[pos]||pos;
+ const contest=f[2]===1&&(f[121]===i||f[122]===i);
+ const select=pos==='GK'?[18,19,20,21,0,3]:
+   contest&&f[116]===6?[16,17,14,15,6,8]:
+   contest&&f[116]===5?[14,15,5,11,1,9]:
+   ['CB','LB','RB','DMF'].includes(pos)?[13,11,12,8,14,pos==='LB'||pos==='RB'?10:3]:
+   ['LWF','RWF','LMF','RMF'].includes(pos)?[8,9,5,10,6,2]:
+   ['CF','SS'].includes(pos)?[7,6,16,8,1,5]:[0,1,2,3,4,12];
+ const group=full?select:[0];
+ const facts=group.map(k=>'<span>'+attributeNames[k]+' <b>'+metrics[k]+'</b></span>').join('');
+ const fit=full?'　位置系数 '+metrics[22]+'%':'　仅记录视野';
+ html('profile','<div class="split"><h3>球员观察</h3><span>'+label(i)+'</span></div><p class="tiny">'+esc(zone)+' · '+(detail||base)+fit+'</p><div class="numbers">'+facts+'</div>');
+}
+function syncPhoto(){
+ const grid=$('photoTools'),layer=$('photoLayer');
+ if(beforePhoto&&beforePhoto.to!==n)beforePhoto=null;
+ $('fromPhoto').hidden=!beforePhoto;
+ if(beforePhoto)set('fromPhoto','回到 '+minute(frames[beforePhoto.from]));
+ grid.hidden=!captures.length;
+ if(!layer.hidden){
+   layer.hidden=true;
+   layer.replaceChildren();
+   $('pitch').style.visibility='';
+ }
+ $('comparePhoto').setAttribute('aria-pressed','false');
+ if(grid.hidden)return;
+ const shot=nearestPhoto();
+ set('comparePhoto',n===shot.sample?'看实机截图':'定位最近实拍');
+ set('photoTime',minute(frames[shot.sample])+' · 第 '+shot.id+' 帧');
+}
+function update(){
+ syncPhoto();
+ const f=frames[n],live=f[2]===1,ai=live&&!legacy,h=f[5],a=f[117],poss=f[18],last=f[6];
+ $('needle').style.left=100*n/(frames.length-1)+'%';
+ $('seek').value=n;set('score',f[3]+' : '+f[4]);set('clock',minute(f));set('index',(n+1)+' / '+frames.length);
+ $('index').href='#'+data.key+'-'+(n+1);
+ const half=f[1]===2;
+ set('homephase',(half?'← ':'→ ')+data.boards[0]+' · '+(ai?phases[f[16]]:stages[f[2]]));
+ set('awayphase',(ai?phases[f[17]]:stages[f[2]])+' · '+data.boards[1]+(half?' →':' ←'));
+ const state=explain(f);set('state',state[0]);set('desc',state[1]);
+ set('tag',!live?stages[f[2]]:legacy?'改造前':f[120]?'稳定':a<0?'暂未分出':tm[a]+'占优');
+ $('edge').hidden=!ai||neitherCanReach(f);set('hshare','主队 '+f[118]+'%');set('ashare',(100-f[118])+'% 客队');
+ $('share').style.width=(ai?f[118]:50)+'%';
+ let race='',read='';
+ if(ai){
+   for(let t=0;t<2;t++){
+    const i=f[121+t],s=f[123+t],late=f[135+3*t],time=f[127+t];
+    let tag=h>=0?(h===i?'脚下球员':'近身挑战'):(late?'追赶':'第一点');
+    if(i<0&&h>=0&&team(f[24])===t&&team(h)!==t)tag='上抢';
+    const focus=tag==='上抢'?f[24]:i;
+    race+='<div><small>'+tm[t]+' · '+tag+'</small><b>'+label(focus)+'</b><small>'+(i<0?'暂无接触时间':late?'预计来迟':h===i?'已经触球':'约 '+digits(time/100,2)+' 秒可接触')+'</small><small class="gap">'+(s>=0?'第二点保护':'协防保护')+'</small><b>'+label(s>=0?s:(team(f[25])===t?f[25]:-1))+'</b></div>';
+   }
+   let scan=f[139]>=0?139:f[141]>=0?141:0;
+   const same=([121,122]).find(j=>f[j]>=0&&f[j]===f[j+2]);
+   if(same)read='首测中 '+label(f[same])+' 同时进入第一点和第二点名单。复测版本已分开这两项职责。';
+   else if(scan)read=label(f[scan])+(f[scan+1]>=0?' 已提前观察 '+label(f[scan+1])+' 的接应位置。':' 正在调整身体朝向，准备接球。');
+   else if(h<0&&bothCanReach(f))read='双方预计接触时间相差 <b>'+digits(Math.abs(f[127]-f[128])/100,2)+'</b> 秒，控球难度还受朝向和来球速度影响。';
+   else read=poss<0?'本次开球后还没有一方稳定控球。':'最近控稳的是<b>'+tm[poss]+'</b>，当前回合'+(f[120]?'已确立控制。':'仍在发展。');
+ }else read=legacy?'旧版没有记录预测落点和争抢分工。':'等待下一次活球。';
+ html('race',race);html('read',read);
+ set('action',ai?actions[f[19]]||'观察中':'—');
+ const info=[['当前持球',live?(h<0?'无人 · '+digits(f[9]/10)+' 米高':label(h)):'—'],['最后触球',label(last)],['预定接应',ai?label(f[20]):'—'],['上次控稳',ai&&poss>=0?tm[poss]:'—']];
+ html('details',info.map(a=>'<dt>'+a[0]+'</dt><dd>'+a[1]+'</dd>').join(''));
+ let total=f[131]+f[132],pct=total?Math.round(f[131]/total*100):null;
+ set('hp',total?pct+'%':'—');set('ap',total?(100-pct)+'%':'—');
+ html('stats',[[f[11]+' / '+f[10],'传成 / 尝试',f[14]+' / '+f[13]],[f[12],'射门',f[15]]].map(r=>'<div class="row">'+r.map(x=>'<span>'+x+'</span>').join('')+'</div>').join(''));
+ set('unsettled',legacy?'原版计时口径不同，未作换算。':'未定球权 '+digits(f[130]/10)+' 秒　·　活球转换 '+f[129]+' 次');
+ if(bookmark&&bookmark.to!==n)bookmark=null;
+ $('resolve').hidden=!bookmark&&(!ai||!!f[120]||n===frames.length-1);
+ set('resolve',bookmark?'← 回到 '+minute(frames[bookmark.from]):'看谁控稳 →');
+ const idx=picked>=0?picked:h>=0?h:last;
+ profile(f,idx);
+ if(idx>=0){
+    const j=job(f,idx);
+    const duty=j===-1?'已罚下':!live?stages[f[2]]:legacy?'':idx===h?'持球处理':idx%11===0&&![13,14].includes(j)?'门将站位':jobs[j];
+    html('player',label(idx)+'　'+esc(posNames[data.players[idx][1]]||data.players[idx][1])+(duty?' · <b>'+duty+'</b>':'')+'　体力 '+f[31+idx*4]+'% <span class="label-no">　'+(picked<0?'点球员跟踪':'再点一次取消跟踪')+'</span>');
+ }else set('player','点击任意球员，跟踪他的跑位和职责。');
+ draw(f);
+}
+
+const events={
+ '五五开':f=>f[119]&&f[117]<0&&f[5]<0&&bothCanReach(f),
+ '身体对抗':f=>f[116]===5&&f[119],
+ '护球告急':f=>f[116]===5&&f[119]&&f[5]>=0&&f[117]>=0&&f[117]!==team(f[5]),
+ '空中争夺':f=>f[116]===6&&f[9]>=14&&f[119]&&bothCanReach(f),
+ '门前反弹':f=>f[116]===8,
+ '门将出球':(f,p)=>p[116]===2 && f[116]!==2,
+ '防线间接应':f=>!legacy&&Array.from({length:22},(_,i)=>job(f,i)).includes(18),
+ '先手变化':(f,p)=>f[5]<0&&p[5]<0&&f[117]>=0&&f[117]!==p[117]&&f[117]!==f[18]&&f[18]>=0,
+ '攻防转换':(f,p)=>f[129]>p[129],
+ '接球前观察':f=>f[5]<0&&(f[140]>=0||f[142]>=0),
+ '射门':(f,p)=>f[12]+f[15]>p[12]+p[15],
+ '进球':(f,p)=>f[3]+f[4]>p[3]+p[4]
+};
+function strip(){
+ $('posLine').hidden=legacy;
+ if(legacy)return;
+ const c=$('controlStrip');
+ c.width=frames.length;
+ const ctx=c.getContext('2d');
+ frames.forEach((f,i)=>{
+   const stable=f[120],a=f[117];
+   ctx.fillStyle=f[2]!==1?'#283337':f[119]||a<0?'#e7c774':a===0?(stable?'#f47f56':'#ffbaa3'):(stable?'#3897d6':'#a2d6fb');
+   ctx.fillRect(i,0,1,1);
+ });
+ c.onclick=e=>seek(Math.round((frames.length-1)*e.offsetX/c.getBoundingClientRect().width));
+}
+function timelines(){
+ strip();
+ queue={};
+ for(const [title,match] of Object.entries(events)){
+   let arr=[],was=false;
+   for(let i=1;i<frames.length;i++){
+    const f=frames[i],p=frames[i-1],hit=(title==='进球'||f[2]===1)&&!!match(f,p);
+    if(hit&&!was&&(!arr.length||i-arr[arr.length-1]>6))arr.push(i);
+    was=hit;
+   }
+   queue[title]=arr;
+ }
+ html('marks',queue['进球'].map(i=>'<i class="'+(frames[i-1][3]===frames[i][3]?'visitors':'')+'" style="left:'+100*i/(frames.length-1)+'%"></i>').join(''));
+ html('events','<span class="tiny">定位下一次</span>');
+ for(const [title,arr] of Object.entries(queue)){
+   const b=document.createElement('button');
+   b.textContent=title;
+   b.title=arr.length?'循环查看 '+arr.length+' 个片段':'该记录没有采到此事件';
+   b.disabled=!arr.length;
+   b.onclick=()=>{
+      const target=arr.find(i=>i>n)??arr[0];
+      if(title==='防线间接应'){
+         picked=Array.from({length:22},(_,i)=>i).find(i=>job(frames[target],i)===18)??-1;
+      }
+      seek(target);
+   };
+   $('events').append(b);
+ }
+}
+let captures=[],beforePhoto=null;
+const photoPath=(key,name)=>(key==='ue'?'':key+'_game/')+'season/'+name+'.png';
+function nearestPhoto(){
+ return captures.reduce((best,s)=>Math.abs(s.sample-n)<Math.abs(best.sample-n)?s:best);
+}
+function showPhoto(shot){
+ const origin=beforePhoto?.from??n;
+ beforePhoto=origin===shot.sample?null:{from:origin,to:shot.sample};
+ seek(shot.sample);
+ const layer=$('photoLayer'),image=new Image();
+ image.src=photoPath(data.key,shot.name);
+ image.alt=data.title+'，第 '+shot.id+' 帧实机截图';
+ layer.replaceChildren(image);
+ layer.hidden=false;
+ $('pitch').style.visibility='hidden';
+ $('comparePhoto').setAttribute('aria-pressed','true');
+ set('comparePhoto','看战术板');
+ set('photoTime','第 '+shot.id+' 帧 · '+(shot.gap?'采样早 '+shot.gap+' 帧':'同帧采样'));
+}
+$('comparePhoto').onclick=()=>{
+ if(!$('photoLayer').hidden)syncPhoto();
+ else if(captures.length)showPhoto(nearestPhoto());
+};
+$('photoLayer').onclick=()=>{syncPhoto();$('comparePhoto').focus({preventScroll:true})};
+$('fromPhoto').onclick=()=>{
+ if(beforePhoto)seek(beforePhoto.from);
+ $('comparePhoto').focus({preventScroll:true});
+};
+$('nextPhoto').onclick=()=>{
+ if(captures.length)showPhoto(captures.find(s=>s.sample>n)||captures[0]);
+};
+$('shots').onclick=e=>{
+ const btn=e.target.closest('button[data-photo]');
+ if(!btn)return;
+ const key=btn.dataset.game;
+ if(key!==data.key)switchGame(key);
+ const shot=captures.find(x=>x.name===btn.dataset.photo);
+ if(!shot)return;
+ beforePhoto=null;
+ seek(shot.sample);
+ $('comparePhoto').focus({preventScroll:true});
+ document.querySelector('.canvas').scrollIntoView({block:'center'});
+};
+// A range plays real consecutive samples from the same file. Leave
+// normal playback speed untouched and reveal the explanation only at the end.
+let reel=null,raf=0,reelSpeed='1';
+function leaveReel(){
+ if(reel)$('speed').value=reelSpeed;
+ reel=null;
+ $('reel').selectedIndex=0;
+ $('filmNotes').hidden=true;
+}
+function playReel(episode){
+ pause();bookmark=null;beforePhoto=null;picked=-1;
+ if(!reel)reelSpeed=$('speed').value;
+ $('speed').value='.25';
+ $('filmNotes').hidden=true;
+ n=episode.start-1;reel=episode;update();toggle();
+}
+$('reel').onchange=()=>{
+ const v=$('reel').selectedIndex;
+ if(v>0)playReel(data.clips[v-1]);else{pause();leaveReel()}
+};
+$('again').onclick=()=>{if(reel)playReel(reel)};
+function switchGame(key,at=null){
+ pause();bookmark=null;beforePhoto=null;data=games[key];frames=data.frames;legacy=key==='old';isUE=!!data.performance;
+ leaveReel();
+ const menu=$('reel');
+ menu.hidden=!data.clips?.length;
+ menu.replaceChildren(new Option('回合慢放 · 0.25 ×',''));
+ for(const clip of (data.clips||[])){
+   menu.add(new Option(minute(frames[clip.start-1])+'　'+clip.title,String(clip.start)));
+ }
+ picked=-1;
+ captures=Object.entries(data.photos||{}).map(([name,[sample,gap]])=>({name,sample,gap,id:Number(name.slice(7))})).sort((a,b)=>a.sample-b.sample);
+ document.querySelectorAll('#tabs button').forEach(b=>{
+   b.classList.toggle('on',b.dataset.key===key);
+   b.setAttribute('aria-pressed',b.dataset.key===key?'true':'false');
+ });
+ $('seek').max=frames.length-1;
+ timelines();
+ matchPhotos(key);
+ set('home',isUE?'主队　'+data.label.split('　')[0].split(' · ')[1]:'曼联　主队');
+ set('away',isUE?data.label.split('　')[1].split(' · ')[1]+'　客队':'客队　阿森纳');
+ set('sampleType',(isUE?'UE 独立游戏':'逻辑模拟')+'　约 10 次/秒');
+ set('context',isUE?data.title+'　·　正式主场独立游戏，双方自动控制，采用 '+data.duration+' 分钟赛制。四种天气按比赛进度强制切换。颜色和位置序号只用于此战术板。':
+ '逻辑模拟　·　6 分钟赛制，阵型均为 4-3-3，种子 2027。'+(legacy?'本场使用保留的改造前代码。':'本场主队采用'+data.title+'，客队使用均衡设置。')+' 切换记录时尽量对齐比赛分钟，具体事件各自独立。');
+ if(at==null){
+   // Start where both first and second players are visually distinct.
+   // Inspect geometry and labels only, without looking at who wins.
+   const clear=legacy?-1:frames.findIndex((f,i)=>{
+     if(i<30||f[2]!==1||!events['五五开'](f)||f[123]<0||f[124]<0)return false;
+     const ids=f.slice(121,125),p=ball(f);
+     if(Math.abs(p[0])>42||Math.abs(p[1])>29||new Set(ids.map(k=>data.players[k][0])).size<4)return false;
+     const dist=(x,y)=>Math.hypot(x[0]-y[0],x[1]-y[1]);
+     return ids.every((k,j)=>ids.slice(0,j).every(m=>dist(player(f,k),player(f,m))>=3.6))&&
+       data.players.every((_,k)=>dist(player(f,k),p)>3.5);
+   });
+   const open=clear>=0?clear:queue['五五开'].find(i=>{
+     const f=frames[i],a=player(f,f[121]),b=player(f,f[122]),p=ball(f);
+     const dist=(x,y)=>Math.hypot(x[0]-y[0],x[1]-y[1]);
+     return i>26&&f[123]>=0&&f[124]>=0&&dist(a,b)>5.4&&Math.min(dist(a,p),dist(b,p))>3.7&&Math.abs(p[0])<42;
+   });
+   n=open??queue['五五开'].find(i=>i>40&&frames[i][123]>=0&&frames[i][124]>=0)??queue['身体对抗'][0]??50;
+ }else{
+   n=at>=9000?frames.length-1:frames.findIndex(f=>f[0]>=at);
+   if(n<0)n=0;
+ }
+ update();
+}
+function pause(){
+ cancelAnimationFrame(raf);
+ running=false;partial=0;set('play','播放');
+}
+function seek(idx){pause();leaveReel();n=Math.max(0,Math.min(frames.length-1,idx));update()}
+function toggle(){
+ if(running){pause();return}
+ if(reel&&n>=reel.end-1)leaveReel();
+ if(n>=frames.length-1){n=0;update()}
+ syncPhoto();running=true;set('play','暂停');prior=performance.now();raf=requestAnimationFrame(tick);
+}
+function tick(ms){
+ if(!running)return;
+ const stop=reel?reel.end-1:frames.length-1;
+ partial+=Math.min(300,ms-prior)*Number($('speed').value)/100;
+ prior=ms;
+ if(partial>=1){
+   n=Math.min(stop,n+Math.floor(partial));partial%=1;update();
+   if(n>=stop){
+     pause();
+     if(reel){
+       set('caption',reel.explanation);
+       $('filmNotes').hidden=false;
+     }
+   }
+ }
+ if(running)raf=requestAnimationFrame(tick);
+}
+$('zoom').onclick=()=>{
+ syncPhoto();
+ zoomed=!zoomed;
+ set('zoom',zoomed?'返回全场':'局部放大');
+ $('zoom').setAttribute('aria-pressed',String(zoomed));
+ $('zoom').classList.toggle('on',zoomed);draw(frames[n]);
+};
+$('play').onclick=toggle;
+$('speed').onchange=()=>{reelSpeed=$('speed').value;leaveReel()};
+$('prev').onclick=()=>seek(n-1);
+$('next').onclick=()=>seek(n+1);
+$('start').onclick=()=>seek(0);
+$('back').onclick=()=>seek(n-30);
+$('seek').oninput=e=>seek(Number(e.target.value));
+$('arrows').onchange=$('runs').onchange=update;
+$('pitch').onclick=e=>{
+ const el=e.target.closest('[data-id]'),i=el?Number(el.dataset.id):-1;
+ picked=i===picked?-1:i;update();
+};
+window.addEventListener('keydown',e=>{
+ if(e.target.matches('input,select,summary')||e.ctrlKey||e.altKey||e.metaKey)return;
+ if(e.key==='ArrowLeft'||e.key==='ArrowRight'){e.preventDefault();seek(n+(e.key==='ArrowLeft'?-1:1))}
+ if(e.code==='Space'&&!e.target.matches('button')){e.preventDefault();toggle()}
+});
+window.addEventListener('resize',()=>draw(frames[n]));
+document.addEventListener('visibilitychange',()=>{if(document.hidden)pause()});
+for(const game of Object.values(games)){
+ const b=document.createElement('button');
+ b.dataset.key=game.key;b.textContent=game.title;
+ b.onclick=()=>switchGame(game.key,frames[n][0]);
+ $('tabs').append(b);
+}
+function table(headers,rows){
+ return '<table><thead><tr>'+headers.map(h=>'<th>'+h+'</th>').join('')+'</tr></thead><tbody>'+rows.map(r=>'<tr>'+r.map(s=>'<td>'+s+'</td>').join('')+'</tr>').join('')+'</tbody></table>';
+}
+const old=stats.legacy,now=stats.current,by=stats.by;
+html('compare',table(['单队每场','改造前','现版'],[
+ ['尝试传球','passes','',1],['传球成功率','accuracy','%',1],['最长连续传成','chain',' 次',1],
+ ['射门','shots',' 次',1],['进球','goals',' 个',2],['无人控制且近乎静止','idle','%',2]
+].map(([name,key,unit,d])=>[name,digits(old[key],d)+unit,'<em>'+digits(now[key],d)+unit+'</em>'])));
+html('styles',table(['主队打法','传球','成功率','高球','传中','宽度'],by.styles.map((a,i)=>[games['v'+i].title,digits(a.passes),digits(a.accuracy)+'%',digits(a.aerialPasses),digits(a.crosses),digits(a.width)+' 米'])));
+set('knobs','单独把宽度设置从 10 调到 95，平均展开从 '+digits(by.knobs[6].width)+' 米变为 '+digits(by.knobs[7].width)+' 米。把节奏从 10 调到 95，单次持球均时从 '+digits(by.knobs[4].secondsPerTouch,2)+' 秒变为 '+digits(by.knobs[5].secondsPerTouch,2)+' 秒。');
+set('scope','新版模拟 '+stats.matches+' 场，含九种阵型、四种教练风格、七档难度及不同场地状态。另有 48 场改造前对照与 48 场旧版触球兼容性对照。新旧版的跑动加速度和比赛计时也有差异。批量模拟使用项目内的六家俱乐部名单。页面上方展示的每场回放都是一次独立记录，下方的均值来自整组比赛。');
+if(stats.regular||stats.transitions){
+ const count=n=>n.toLocaleString('zh-CN');
+ const groups=[['regular',10],['transitions',8]].filter(([key])=>stats[key]);
+ const options=groups.map(([key,time])=>'<option value="'+key+'">'+time+' 分钟赛制</option>').join('');
+ $('transitionTest').hidden=false;
+ html('transitionTest','<div class="split"><h2>碰到球之后，谁接管了进攻</h2><select id="trDuration" aria-label="按比赛时长查看球权变化"'+(groups.length>1?'':' hidden')+'>'+options+'</select></div><div id="trBody"></div>');
+ function showPossession(){
+   const name=$('trDuration').value;
+   const tr=stats[name],t=tr.totals;
+   html('trBody','<div class="table">'+table([(tr.minutes||8)+' 分钟赛制','主队','客队','合计'],[
+    ['最后触球方改变',count(t.homeLast),count(t.awayLast),count(t.touchChanges)],
+    ['确立新球权',count(t.homeChanges),count(t.awayChanges),count(t.turnovers)],
+    ['射门',count(t.homeShots),count(t.awayShots),count(t.homeShots+t.awayShots)],
+    ['进球',count(t.homeGoals),count(t.awayGoals),count(t.homeGoals+t.awayGoals)]
+   ])+'</div><p class="note">共 '+tr.matches+' 场，分成 '+tr.pairs+' 组互换主客。连续活球中，一次封堵可以改变最后触球方，接下来哪队能控稳还要看第二点。两类变化分别计数。同一步内双方都在争球的 '+count(t.contested)+' 个记录点中，'+digits(100*t.bothCover/t.contested,2)+'% 有两队各自的第二点保护者。</p><p class="note">新球权确立时，刚丢球的一方 '+count(t.press)+' 次就地反抢，'+count(t.recover)+' 次回收，另有 '+count(t.other)+' 次在同一逻辑步内又进入争抢。<a href="checks/'+name+'.csv">逐场对照</a></p>');
+   if(tr.results){
+     const r=tr.results,pct=side=>t[side+'Shots']?digits(100*t[side+'Goals']/t[side+'Shots'],1)+'%':'—';
+     const line=document.createElement('p');
+     line.className='note';line.id='outcomes';
+     line.textContent='主胜 '+r.homeWins+' 场，平局 '+r.draws+' 场，客胜 '+r.awayWins+' 场。主客队的进球数占射门数分别为 '+pct('home')+' 和 '+pct('away')+'。其中主队净胜至少 4 球的有 '+r.homeByFourOrMore+' 场，客队有 '+r.awayByFourOrMore+' 场。';
+     $('trBody').append(line);
+   }
+ }
+ $('trDuration').onchange=showPossession;
+ showPossession();
+}
+if(stats.forecast){
+ const fc=stats.forecast;
+ const percent=(x,n)=>n?digits(100*x/n,1)+'%':'—';
+ const a=fc.duel.uncertain,b=fc.duel.shielded;
+ const c=fc.challenger?.initial;
+ const warning=c?'另看对抗中首次出现对手占优的时刻。在能跟踪到控稳一方的 '+c.called+' 次中，对手最终拿到球 '+c.correct+' 次（'+percent(c.correct,c.called)+'）。':'';
+ $('forecastTest').hidden=false;
+ html('forecastTest','<div class="split"><h2>下一次谁能控稳球</h2><span class="count">另测 108 场</span></div><p class="note"><label><input type="checkbox" id="early"> 仅看提前至少 0.25 秒的判断</label></p><div class="table" id="forecasts"></div><p class="note">按首次出现明确先手的时刻，对比同一时刻的最后触球方，统计两者猜中下一支控稳球队的比例。排除先死球或控稳前仍然难分的样本。各场景有重叠。提前量取中位数。</p><p class="note">身体对抗开始时，双方难分的 '+a.n+' 次，持球方有 '+percent(a.lost,a.n)+' 失去球权。持球方占优的 '+b.n+' 次中，这个比例为 '+percent(b.lost,b.n)+'。'+warning+'<a href="forecast.json">查看逐类统计</a></p>');
+ const listForecasts=()=>{
+   const early=$('early').checked;
+   const rows=[['无人持球','free'],['地面争球','ground'],['五五开','level'],['身体对抗','duel'],['空中争夺','air'],['反弹','rebound']].map(([name,k])=>{
+     const original=fc[k].firstEdge;
+     const group=early?original.early:original;
+     const count=early?group.n:group.called;
+     return [name,count,percent(group.simultaneous,count),'<em>'+percent(group.correct,count)+'</em>',digits(group.medianLead,2)+' 秒'];
+   });
+   html('forecasts',table(['场景','判定数','同一帧末次触球','即时先手','提前量'],rows));
+ };
+ $('early').onchange=listForecasts;
+ listForecasts();
+}
+if(stats.flow){
+ const {before,after}=stats.flow;
+ const first=before.all,latest=after.all,t=latest.totals;
+ $('flowTest').hidden=false;
+ html('flowTest','<div class="split"><h2>跑位任务会不会反复改变</h2><span class="count">'+latest.matches+' 组配对</span></div><div class="table">'+table(['赛制','调整前','调整后','每场射门 · 前 / 后','每场进球 · 前 / 后'],['6','8','10','12','15','all'].map(key=>{
+    const a=before[key],b=after[key];
+    const per=k=>digits(a.totals[k]/a.matches,2)+' / '+digits(b.totals[k]/b.matches,2);
+    return [key==='all'?'合计':key+' 分钟',digits(a.reversalsPerPlayerMinute,3),'<em>'+digits(b.reversalsPerPlayerMinute,3)+'</em>',per('shots'),per('goals')];
+ }))+'</div><p class="note">前两列按每名球员每活球分钟计算。在稳定持球、持球人和双方攻防阶段都不变时，无球职责或盯人对象切换后半秒内又切回、且两次目标变化均超过 2 米，记一次。方向转过 90 度的次数由 '+first.totals.largeTurns+' 变为 '+t.largeTurns+'。后两列为两队合计。</p><p class="note">调整后 '+t.eligible+' 次飞行至少 0.35 秒的指定外场接球中，'+t.prepared+' 次已在来球途中观察，'+t.outlets+' 次找到传球出口。首触到做决定的中位时间 '+digits(latest.decisionMedian,2)+' 秒，另有 '+t.lost+' 次在决定前失去持球或转入死球。10 秒内同两人连续六次互传且推进不足 5 米的记录有 '+t.cycles+' 个。<a href="flow.json">分赛制统计</a></p>');
+}
+if(stats.outlets){
+ const {standard:a,current:b}=stats.outlets;
+ const rate=(x,k,d)=>x.totals[k]+' / '+x.totals[d]+'　'+digits(100*x.totals[k]/x.totals[d],2)+'%';
+ $('outletsTest').hidden=false;
+ html('outletsTest','<div class="split"><h2>对手冲进传球线路时</h2><span class="count">'+b.matches+' 组配对</span></div><div class="table">'+table(['地面出球与后场选择','修正前','修正后'],[
+   ['地滚球被迅速截断','earlyCut','ground'],
+   ['评分较高仍被迅速截断','highSafetyCut','highSafety'],
+   ['后场出球后本队控稳','retained','deep'],
+   ['后场出球后对手在门前控稳','danger','deep']
+ ].map(([label,k,d])=>[label,rate(a,k,d),'<em>'+rate(b,k,d)+'</em>']))+'</div><p class="note">前两行看外场球员的运动战地滚球。对手在出脚后 0.45 秒内首先持球就算截断，较高评分指路线安全分至少 70。后两行看本方底线前 22.5 米内的全部运动战出球，包含解围。统计两秒内首先控稳的一方，门前指球距本方球门中心不足 23 米。两版只改变防守人与球的相遇位置估计。<a href="outlets.json">查看配对统计</a></p>');
+}
+if(stats.pressure){
+ const {first:a,current:b}=stats.pressure.mixed;
+ $('pressureTest').hidden=false;
+ html('pressureTest','<div class="split"><h2>门将抱稳之后</h2><span class="count">96 组配对</span></div><div class="table">'+table(['六分钟赛制','抱稳','出球前被断','危险丢球','占抱稳次数'],[['首测版本',a.saves,a.interrupted,a.danger,a.dangerPct+'%'],['当前版本',b.saves,b.interrupted,b.danger,b.dangerPct+'%']])+'</div><p class="note">从门将失去持球开始计时。如果两秒内首先控到球的是对手，并且距本方球门中心不足 23 米，计为一次危险丢球。包含出球被打断的情况。两版各跑 96 场，球队使用四种打法，阵型为 4-3-3 对 5-3-2。<a href="pressure.json">查看分组记录</a></p>');
+ if(stats.interrupted!=null)$('pressureTest').insertAdjacentHTML('beforeend','<p class="note">逐次复核当前版本的 '+b.danger+' 次门前丢球，'+stats.interrupted+' 次发生在门将放球后、出脚前，'+(b.danger-stats.interrupted)+' 次发生在球离脚后。<a href="checks/keeper/trace.csv">查看出球轨迹记录</a></p>');
+}
+if(stats.matchup){
+ const pairs=stats.matchup;
+ $('matchup').hidden=false;
+ html('matchup','<div class="split"><h2>控球 4-3-3 与长传反击 5-3-2</h2><select id="surface" aria-label="按场地查看阵型对阵"><option value="all">全部场地</option><option value="0">干地</option><option value="1">湿地</option><option value="2">积雪</option></select></div><div id="pairStats"></div>');
+ function shapeResults(){
+   const group=$('surface').value;
+   const rows=group==='all'?pairs.formations:pairs.surfaces[group];
+   const a=rows[433],b=rows[532];
+   const per=(x,k)=>digits(x[k]/x.n,2);
+   html('pairStats','<div class="table">'+table(['两队交手 '+a.n+' 场','控球 4-3-3','长传反击 5-3-2'],[
+    ['胜 / 平 / 负',a.wins+' / '+a.draws+' / '+b.wins,b.wins+' / '+b.draws+' / '+a.wins],
+    ['场均传球',per(a,'passes'),per(b,'passes')],
+    ['场均射门',per(a,'shots'),per(b,'shots')],
+    ['场均进球',per(a,'goals'),per(b,'goals')],
+    ['进球 / 射门',a.conversion+'%',b.conversion+'%'],
+    ['净胜至少 4 球',a.wonByFourOrMore+' 场',b.wonByFourOrMore+' 场']
+   ])+'</div><p class="note">六家俱乐部两两对阵，每组四场，轮换阵型打法和主客身份。每场 10 分钟，难度 2，场地条件保持不变。这里使用俱乐部名单，实机使用开局卡片。<a href="checks/matchup/matches.csv">逐场成绩</a></p>');
+ }
+ $('surface').onchange=shapeResults;
+ shapeResults();
+}
+function matchPhotos(current){
+ const game=games[current].performance?games[current]:(games.final||games.standard||games.ue);
+ if(!game)return;
+ const dir=game.key==='ue'?'':game.key+'_game/';
+ const p=game.performance;
+ $('shots').hidden=false;
+ html('shots','<div class="split"><h2>正式主场 · '+esc(game.title)+'</h2><span class="count">90 分钟完赛　'+esc(p.score)+'</span></div><p class="note">实机 1280 × 720 · '+p.players+' 人 · 含截图帧平均 '+digits(p.fps)+' 帧/秒 · 帧时间中位数 '+digits(p.FrameTime.p50)+' 毫秒 · 第 95 百分位 '+digits(p.FrameTime.p95)+' 毫秒 · <a href="'+dir+'performance.json">原始性能报告</a></p><div class="pictures">'+p.captures.map(a=>{
+ const id=Number(a.slice(7)),weather=['晴天','风天','雨天','雪天'][Math.max(0,p.weather_start_frames.filter(start=>start<=id).length-1)];
+ const path=photoPath(game.key,a),record=game.photos?.[a];
+ const jump=record?'<button data-game="'+game.key+'" data-photo="'+a+'">看站位 · '+minute(game.frames[record[0]])+' ↗</button>':'';
+ return '<article><a href="'+path+'" target="_blank"><img loading="lazy" alt="实机第 '+id+' 帧" src="'+path+'"></a><div class="split"><a href="'+path+'" target="_blank">'+weather+' · 第 '+id+' 帧</a>'+jump+'</div></article>'
+ }).join('')+'</div>');
+}
+// The documentation links to recorded samples, not wall time or video
+// frames. Only known game IDs and a valid one-based sample are accepted.
+function openSample(){
+ const match=/^#([a-z0-9]+)-([1-9][0-9]{0,5})$/.exec(location.hash);
+ if(!match||!Object.prototype.hasOwnProperty.call(games,match[1]))return false;
+ const game=games[match[1]],index=Number(match[2])-1;
+ if(index>=game.frames.length)return false;
+ switchGame(game.key,game.frames[index][0]);
+ seek(index);
+ return true;
+}
+window.addEventListener('hashchange',openSample);
+if(!openSample())switchGame(Object.keys(games)[0]);
+</script></body></html>

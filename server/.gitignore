@@ -1,0 +1,5 @@
+admin-web/node_modules/
+admin-web/dist/
+football-server/data/
+football-server/*.exe
+.env
