@@ -17,17 +17,29 @@ static bool ParseInt(const char* text, int& value)
     return true;
 }
 
+static bool ParseSeed(const char* text, uint32_t& value)
+{
+    if(*text<'0' || *text>'9') return false;
+    errno=0;
+    char* end=nullptr;
+    const unsigned long parsed=std::strtoul(text,&end,10);
+    if(errno || end==text || *end || parsed>UINT32_MAX) return false;
+    value=uint32_t(parsed);
+    return true;
+}
+
 int main(int argc,char** argv)
 {
-    int seed=2027, duration=2, limit=60000;
-    if(argc!=4 || !ParseInt(argv[1],seed) || !ParseInt(argv[2],duration) ||
+    uint32_t seed=2027;
+    int duration=2, limit=60000;
+    if(argc!=4 || !ParseSeed(argv[1],seed) || !ParseInt(argv[2],duration) ||
        !ParseInt(argv[3],limit) || duration<1 || duration>10 || limit<1)
     {
         std::fprintf(stderr,"usage: decision_trace SEED REAL_DURATION_MINUTES MAX_STEPS\n");
         return 2;
     }
     FSimMatchConfig config;
-    config.RandomSeed=unsigned(seed);
+    config.RandomSeed=seed;
     config.RealDurationMinutes=duration;
     config.bHumanControlsHome=false;
     FSimMatchWorld world;
@@ -35,7 +47,7 @@ int main(int argc,char** argv)
     world.Initialize(config,{},{},{},{});
     world.bAutoResumeHalfTime=true;
     unsigned cursor=world.GetTacticalState().DecisionSerial;
-    std::printf("{\"kind\":\"header\",\"schema\":1,\"seed\":%d,\"real_duration_minutes\":%d,\"lineups\":\"simcore_defaults\"}\n",seed,duration);
+    std::printf("{\"kind\":\"header\",\"schema\":1,\"seed\":%u,\"real_duration_minutes\":%d,\"lineups\":\"simcore_defaults\"}\n",seed,duration);
     int steps=0;
     while(world.Phase!=EMatchPhase::FullTime && steps<limit)
     {
