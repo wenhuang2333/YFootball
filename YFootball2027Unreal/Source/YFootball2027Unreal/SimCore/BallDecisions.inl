@@ -633,7 +633,7 @@ void FSimMatchWorld::PlanRestart(FSimPlayer& P, ESetPieceType Restart)
 {
     const auto Choice = ReadPlay(P, GetDifficultyParams(Config.DifficultyTier), Restart);
     AI.Choices[P.Index] = Choice;
-    ++AI.DecisionSerial;
+    RecordDecision(P.Index, Choice, EDecisionContext::Restart);
     DeliverChoice(P, Choice, Restart == ESetPieceType::KickOff ? 1.f : 2.2f, Restart);
 }
 
@@ -655,7 +655,7 @@ void FSimMatchWorld::UpdateAIPlayer(FSimPlayer& P, float Dt, const FDifficultyPa
         const float Read = Ability(P.Profile.Vision) * P.Profile.ProficiencyMul;
         P.DecisionTimer = Diff.ReactionSec * Tempo * (1.25f - .40f * Read) * RandRange(.84f, 1.17f);
         Choice = ReadPlay(P, Diff);
-        ++AI.DecisionSerial;
+        RecordDecision(P.Index, Choice, EDecisionContext::OpenPlay);
         if (Choice.Action == EChoice::TakeOn)
         {
             ExecuteSkillMove(P, Choice.Skill, (Choice.Target - P.Pos).Norm2D());

@@ -1693,7 +1693,7 @@ namespace YSim
                     const auto Choice =
                         Tactics::Header(*this, Winner, Duel.LoserIdx >= 0, OffsideLine(Winner.Team));
                     AI.Choices[Winner.Index] = Choice;
-                    ++AI.DecisionSerial;
+                    RecordDecision(Winner.Index, Choice, EDecisionContext::Header);
                     const bool Finish = Choice.Action == EChoice::Shoot;
                     const bool Clear = Choice.Action == EChoice::Clear;
                     using Result = YDrill::EAerialOutcome;
@@ -2575,7 +2575,7 @@ void FSimMatchWorld::ExecuteTackle(FSimPlayer& P, bool bSlide)
 				GK.DecisionTimer = 0.55f;
                 const auto Choice = ReadPlay(GK, Diff);
                 AI.Choices[GK.Index] = Choice;
-                ++AI.DecisionSerial;
+                RecordDecision(GK.Index, Choice, EDecisionContext::Keeper);
                 DeliverChoice(GK, Choice, Diff.AimNoiseDeg);
             }
 			return;

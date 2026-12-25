@@ -125,6 +125,46 @@ void receptionScanOwnership()
     printf("reception scan ownership: expected receiver only; clears on loss/reset\n");
 }
 
+void decisionHistory()
+{
+    auto observed=world(1043);
+    auto control=observed;
+    unsigned last=0;
+    int events=0;
+    for(int tick=0;tick<2000;++tick)
+    {
+        observed.Step(SimFixedDt,{});
+        control.Step(SimFixedDt,{});
+        const auto serial=observed.GetTacticalState().DecisionSerial;
+        assert(serial==control.GetTacticalState().DecisionSerial);
+        assert(observed.RngState==control.RngState);
+        assert(observed.Ball.Pos.X==control.Ball.Pos.X && observed.Ball.Pos.Y==control.Ball.Pos.Y);
+        while(last<serial)
+        {
+            const auto* event=observed.DecisionAt(++last);
+            assert(event && event->Serial==last && event->Actor>=0 && event->Actor<22);
+            assert(event->Half==observed.Half && event->ClockTicks<=observed.Clock().Ticks);
+            assert(event->Proposed.Action<=EChoice::Shoot);
+            ++events;
+        }
+    }
+    assert(events>0);
+    assert(!observed.DecisionAt(0));
+    assert(!observed.DecisionAt(last+1));
+    const auto latest=*observed.DecisionAt(last);
+    observed.ResetPlay();
+    assert(observed.DecisionAt(last)->Serial==latest.Serial);
+    if(last>64) assert(!observed.DecisionAt(last-64));
+    auto throwIn=world(2027);
+    throwIn.SetPieceSpot={0,PitchHalfY-.2f,BallRadius};
+    const unsigned before=throwIn.GetTacticalState().DecisionSerial;
+    throwIn.ReleaseThrow(throwIn.Players[8]);
+    const auto* released=throwIn.DecisionAt(before+1);
+    assert(released && released->Actor==8 && released->Context==EDecisionContext::Restart);
+    assert(released->Proposed.Action<=EChoice::Shoot);
+    printf("decision history: %d ordered events, identical seeded replay\n",events);
+}
+
 void advantage()
 {
     using Cause=EPeriodWhistle;
@@ -592,7 +632,7 @@ void match(int fps,int seed,bool extra)
 int main()
 {
     setbuf(stdout,nullptr);
-    dimensions(); timing(); receptionScanOwnership(); advantage(); positions(); cameras(); movingCamera(); closing();
+    dimensions(); timing(); receptionScanOwnership(); decisionHistory(); advantage(); positions(); cameras(); movingCamera(); closing();
     for(int fps:{30,60,120}) match(fps,2027,false);
     for(int seed:{1,2,3,4,5,6,7,8,9,10,12,22,31,65,83,132,412}) match(60,seed,true);
 }
