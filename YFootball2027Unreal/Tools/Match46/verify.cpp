@@ -155,6 +155,13 @@ void decisionHistory()
     observed.ResetPlay();
     assert(observed.DecisionAt(last)->Serial==latest.Serial);
     if(last>64) assert(!observed.DecisionAt(last-64));
+    auto throwIn=world(2027);
+    throwIn.SetPieceSpot={0,PitchHalfY-.2f,BallRadius};
+    const unsigned before=throwIn.GetTacticalState().DecisionSerial;
+    throwIn.ReleaseThrow(throwIn.Players[8]);
+    const auto* released=throwIn.DecisionAt(before+1);
+    assert(released && released->Actor==8 && released->Context==EDecisionContext::Restart);
+    assert(released->Proposed.Action<=EChoice::Shoot);
     printf("decision history: %d ordered events, identical seeded replay\n",events);
 }
 
