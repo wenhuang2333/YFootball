@@ -101,6 +101,30 @@ void timing()
     printf("last-tick penalty played before break, elapsed %d ticks\n",i);
 }
 
+void receptionScanOwnership()
+{
+    auto w=world();
+    auto& first=w.Players[1];
+    auto& second=w.Players[2];
+    w.AI.Team[0].Scanning=first.Index;
+    w.AI.Team[0].Outlet=second.Index;
+    w.BeginReception(first,true);
+    assert(w.GetTacticalState().PreScannedPlayer==first.Index);
+    // A subsequent unexpected touch must not inherit the first player's early scan.
+    w.BeginReception(second,false);
+    assert(w.GetTacticalState().PreScannedPlayer==-1);
+    w.BeginReception(second,true);
+    assert(w.GetTacticalState().PreScannedPlayer==second.Index);
+    w.AI.Owner=second.Index; // A controlled touch is released.
+    w.Ball.OwnerIdx=-1;
+    w.PlanTeams(SimFixedDt);
+    assert(w.GetTacticalState().PreScannedPlayer==-1);
+    w.BeginReception(first,true);
+    w.ResetPlay();
+    assert(w.GetTacticalState().PreScannedPlayer==-1);
+    printf("reception scan ownership: expected receiver only; clears on loss/reset\n");
+}
+
 void advantage()
 {
     using Cause=EPeriodWhistle;
@@ -568,7 +592,7 @@ void match(int fps,int seed,bool extra)
 int main()
 {
     setbuf(stdout,nullptr);
-    dimensions(); timing(); advantage(); positions(); cameras(); movingCamera(); closing();
+    dimensions(); timing(); receptionScanOwnership(); advantage(); positions(); cameras(); movingCamera(); closing();
     for(int fps:{30,60,120}) match(fps,2027,false);
     for(int seed:{1,2,3,4,5,6,7,8,9,10,12,22,31,65,83,132,412}) match(60,seed,true);
 }

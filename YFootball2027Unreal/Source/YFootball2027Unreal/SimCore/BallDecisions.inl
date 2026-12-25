@@ -399,7 +399,7 @@ FBallChoice FSimMatchWorld::ReadPlay(const FSimPlayer& P, const FDifficultyParam
             if (B.bIsGK) Score -= .18f - .13f * Pressure;
             if (Lead) Score += .100f * Talent + .056f * Counter + .056f * Read - .145f;
             if (Job == ETask::GiveAndGo && Gain > 2) Score += .15f;
-            if (AI.PreScanned && Plan.Scanning == P.Index && Plan.Outlet == I && C.Safety > .68f && Gain > 1.f)
+            if (AI.PreScannedPlayer == P.Index && Plan.Scanning == P.Index && Plan.Outlet == I && C.Safety > .68f && Gain > 1.f)
                 Score += .105f * Read * C.Safety * Unit(1.f - RunTime / .55f);
             if (Lead && A.RoleDetail == ERoleDetail::ClassicTen) Score += .09f * Read;
             if (Switch && A.RoleDetail == ERoleDetail::DeepBuilder) Score += .13f * Read;
