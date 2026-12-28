@@ -426,6 +426,10 @@ bool UYFootballGameInstance::SelectLeagueAndClub(const FString& LeagueId, const 
 	CurrentRoundIndex = 0;
 
 	OwnedPlayers = MoveTemp(NewSquad);
+	ShirtNumbers.Reset();
+    bPreserveBenchVacancies = false;
+    StartingXI.Reset();
+    BenchIndices.Reset();
 	TotalPlayersAcquired = OwnedPlayers.Num();
 	AutoPickBestLineup();
 	EnsureSquadIntegrity();

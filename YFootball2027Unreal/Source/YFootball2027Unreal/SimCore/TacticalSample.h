@@ -92,7 +92,7 @@ namespace YSim::Observer
                 Job = int(A.Orders[P.Index].Job);
                 if (A.Team[P.Team].Chaser == P.Index && B.OwnerIdx < 0) Job = A.Possession == P.Team ? 14 : 13;
             }
-            Add(P.bSentOff ? -1 : Job);
+            Add(P.Unavailable() ? -1 : Job);
             Add(int(P.Stamina + .5f));
         }
         // [116..132] current control, both challenges, second-ball support,
@@ -131,6 +131,16 @@ namespace YSim::Observer
             // [143] The regulation minute stays at 45/90 throughout injury
             // time. Keep earlier match traces readable without this column.
             if constexpr (requires { W.AddedSeconds(); }) Add(W.AddedSeconds());
+            // [144..146] Opt-in S0 diagnostic columns (gated by bTraceBallEvents so legacy 144-col readers stay intact).
+            if constexpr (requires { W.Config.bTraceBallEvents; W.Clock().Whistle; W.ActiveShotId(); W.AnomalyMask(); })
+            {
+                if (W.Config.bTraceBallEvents)
+                {
+                    Add(int(W.Clock().Whistle));
+                    Add(int(W.ActiveShotId()));
+                    Add(int(W.AnomalyMask()));
+                }
+            }
         }
         S.back() = ']';
         return S;

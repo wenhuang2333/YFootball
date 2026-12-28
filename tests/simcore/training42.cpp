@@ -182,10 +182,17 @@ int main() {
     };
     world.Initialize(cfg, attXI, defXI, anchors, anchors);
     world.bAutoResumeHalfTime = true;
-    for (int t = 0; t < 15000 && world.Phase != EMatchPhase::FullTime; ++t) {
+    // Match the transitions harness: presentation and added time are part of wall ticks.
+    const int tickBudget = cfg.RealDurationMinutes * 7000 + 10000;
+    int wallTicks = 0;
+    for (; wallTicks < tickBudget && world.Phase != EMatchPhase::FullTime; ++wallTicks) {
+        if (wallTicks == 15000)
+            std::cout << "training42 at tick 15000: minute=" << world.MatchMinutes
+                      << " half=" << world.Half << " phase=" << int(world.Phase) << std::endl;
         world.Step(SimFixedDt, FPlayerInputCmd{});
     }
-    assert(world.Phase == EMatchPhase::FullTime);
+    std::cout << "training42 total ticks=" << wallTicks << " minute=" << world.MatchMinutes << std::endl;
+    assert(world.Phase == EMatchPhase::FullTime && world.MatchMinutes == 90);
 
     std::cout << "TRAINING42 PASS "
               << "spill=" << cntSpill << " limit=" << cntLimit

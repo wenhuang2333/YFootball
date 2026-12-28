@@ -13,6 +13,16 @@ namespace YSim
         WingPlay,
         Balanced
     };
+    enum class ESetPieceType : uint8_t
+    {
+        None = 0,
+        KickOff,
+        ThrowIn,
+        CornerKick,
+        GoalKick,
+        FreeKick,
+        DroppedBall
+    };
     struct FTeamTactics
     {
         EPlayStyle Style = EPlayStyle::Balanced;
@@ -34,6 +44,16 @@ namespace YSim
     {
         bool OneTouch = false, TakeOn = false, LongBall = false, PowerShot = false;
         bool Speedster = false, Flair = false, CutInside = false, EarlyCross = false;
+    };
+
+    // A match-only assignment after a sending-off. Coordinates are metres
+    // in the team's attacking frame. A card profile is never repurposed.
+    enum class EStandIn : uint8_t { Native, Centre, Side, Screen, Middle, High };
+    struct FTemporaryPost
+    {
+        EStandIn Job = EStandIn::Native;
+        float X = 0.f, Y = 0.f;
+        bool Active() const { return Job != EStandIn::Native; }
     };
 
     enum class ETeamPhase : uint8_t
@@ -139,18 +159,63 @@ namespace YSim
         float HomeShare = .5f; // bounded heuristic, not a calibrated probability
         bool Contested = false;
         bool Stable = false;
+        bool NearReception = false; // provisional low-pass read, never confirmed control
         float Share(int Team) const { return Team == 0 ? HomeShare : 1.f - HomeShare; }
+    };
+    // One player is about to receive or is on the ball. No knowledge is
+    // shared with other players when the observer changes. Ticks are offset
+    // by one so an unseen outlet and a glance at kickoff are distinct.
+    struct FFieldScan
+    {
+        int Viewer = -1;
+        uint32_t Active = 0, Next = 0, Check = 0, GlanceEnd = 0;
+        int Shoulder = 0;
+        Vec3 Direction;
+        float Cosine = 0;
+        bool Checking = false;
+        uint16_t Behind = 0;
+        std::array<uint32_t, 11> Seen{};
+        unsigned Age(int Player, uint32_t Step) const
+        {
+            if (Player < 0 || Viewer < 0 || Player / 11 != Viewer / 11) return 999u;
+            const uint32_t When = Seen[Player % 11];
+            return When ? Step + 1u - When : 999u;
+        }
+        bool Visible(int Player, uint32_t Step) const { return Age(Player, Step) < 20u; }
+        // Presentation reads a live cue, never a retained memory of a different player.
+        int GlanceSide(int Player, uint32_t Step) const
+        {
+            return Player >= 0 && Viewer == Player && Checking && Active == Step + 1u && Active < GlanceEnd ? Shoulder : 0;
+        }
     };
     struct FTeamPlan
     {
+        FFieldScan Look;
+        int Available = 11, Extra = 0;
         ETeamPhase Phase = ETeamPhase::Block;
         float Risk = 0, Press = .5f, Tempo = .5f, Width = 1, Direct = 0, Wide = 0;
         float Line = 0, NearSide = 0;
+        uint32_t StepUntil = 0, NextStep = 0;
+        float StepDepth = 0;
+        int Sprinter = -1, Bending = -1;
+        // During the same incoming pass one runner reserves one channel.
+        int ChannelRunner = -1;
+        float ChannelY = 0.f;
+        uint32_t SpringStart = 0, SpringAgain = 0;
+        uint32_t ScanAt = 0, PreviousScan = 0;
+        float SeenLine = 0, PreviousLine = 0, SeenSpeed = 0, PreviousSpeed = 0;
+        // Depth and forward velocity, measured at the same glance as the line.
+        // These are tactical observations, independent of the assistant's evidence.
+        struct FRunRead { float Depth = 0, Speed = 0; };
+        std::array<FRunRead, 11> SeenRuns{}, PreviousRuns{};
+        bool SawLine = false;
+        bool DelayCounter = false, PressTrigger = false;
         int Presser = -1, Cover = -1, Chaser = -1;
         int Second = -1, Link = -1;
         Vec3 ChasePoint;
         Vec3 PressPoint;
         float ReadIn = 0;
+        float ReboundRead = 0; // seconds the same chaser has tracked a reachable second ball
         // Ticket issued by this team's passer. It is never consulted by the defence.
         int Passer = -1, Receiver = -1;
         Vec3 Destination;
@@ -164,6 +229,13 @@ namespace YSim
         float HighWater = -PitchHalfX;
     };
     enum class EDecisionContext : uint8_t { OpenPlay, Restart, Header, Keeper };
+    enum class EShapeTemplate : uint8_t
+    {
+        BaseOriginal = 0,
+        HighPress = 1,
+        DelayedCover = 2,
+        WeakSideSwitch = 3
+    };
     struct FDecisionEvent
     {
         unsigned Serial = 0;
@@ -178,6 +250,7 @@ namespace YSim
         std::array<FAssignment, 22> Orders{};
         std::array<FBallChoice, 22> Choices{};
         FControlRead Control;
+        uint64_t ControlEvent = 0; // a new ball event always cancels a pursuit tie-break
         // Last side to establish control. A block, header or prediction
         // alone cannot create an additional turnover or restart its timer.
         int Possession = -1, Owner = -1, LastTouch = -1;
@@ -188,5 +261,12 @@ namespace YSim
         int PreScannedPlayer = -1;
         unsigned DecisionSerial = 0;
         std::array<FDecisionEvent, 64> DecisionHistory{};
+        // Steering only. Neither the possession read nor an assignment is delayed.
+        std::array<uint32_t, 22> CheckRunUntil{};
+        std::array<int32_t, 22> TaskDwellTicks{};
+        std::array<ETask, 22> LastAssignedTask{};
+        std::array<EShapeTemplate, 2> SelectedTemplate{};
+        std::array<uint32_t, 2> LastShapeStep{};
+        std::array<uint32_t, 2> LastShapeTurnovers{};
     };
 }

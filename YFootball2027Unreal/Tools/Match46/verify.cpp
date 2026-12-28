@@ -80,7 +80,7 @@ void timing()
         step(w);
         assert(w.Half==period+1 && w.Blackout()==1);
     }
-    assert(w.Phase==Phase::FullTime && w.MatchMinutes==120 && w.PlayerStats[0].Minutes==120);
+    assert(w.Phase==Phase::FullTime && w.MatchMinutes==120 && w.PlayerStats[0].PlayedTicks==48000+4*490 && w.PlayerStats[0].Minutes==125);
     for (bool extra:{false,true})
     {
         w=world(73,extra);
@@ -202,7 +202,12 @@ void advantage()
         for (int k=0;k<6;k++)
         {
             w=base;
-            if (k==4) w.AI.Team[team].Phase=ETeamPhase::Counter;
+            if (k==4)
+            {
+                w.AI.Team[team].Phase=ETeamPhase::Counter;
+                w.Ball.OwnerIdx=id;
+                w.Players[id].Vel={dir*3.8f,0,0};
+            }
             if (k==5) { w.Ball.OwnerIdx=id; w.Players[id].Vel={dir*6,0,0}; }
             w.AwardSetPiece(k==1 ? Kind::CornerKick : k==2 ? Kind::ThrowIn : Kind::FreeKick,team,
                 {(k>3 ? -4.f : k==3 ? 41.5f : 17.5f)*dir,0,BallRadius},k==3);
@@ -210,15 +215,32 @@ void advantage()
             assert(w.Clock().AttacksKept==1);
             active(w); ++cases;
         }
-        // The deadline arrives *during* an existing dead ball. Never
-        // whistle during the reaction, blackout, approach or actual contact.
-        w=base; --w.Periods[half-1].Ticks;
+        // A transition tag alone is not a counter. First second of a new,
+        // safe dead ball is eligible, an already established restart is not.
+        for (int age : {0,1,60,61})
+        {
+            w=base;
+            w.Config.ExtraPlayHardLimitTicks=1;
+            w.Config.ExtraPlaySoftLimitTicks=1;
+            w.AI.Team[team].Phase=ETeamPhase::Counter;
+            w.AI.Possession=team; w.AI.Transition=2.5f;
+            w.Ball.OwnerIdx=id; w.Players[id].Vel={dir*1.f,0,0};
+            w.CheckPeriodWhistle(); active(w);
+            w.Periods[half-1].Ticks-=age;
+            w.AwardSetPiece(Kind::ThrowIn,team,{0,34,BallRadius});
+            w.CheckPeriodWhistle();
+            if (age) step(w,age);
+            if (age<=60) ends(w,Cause::DeadBall);
+            else active(w);
+            ++cases;
+        }
+        w=base; w.Periods[half-1].Ticks-=61;
         w.AwardSetPiece(Kind::ThrowIn,team,{0,34,BallRadius});
         w.CheckPeriodWhistle();
         step(w,360);
         active(w); assert(w.Phase==Phase::SetPiece);
         step(w,3); active(w); assert(w.Phase==Phase::LivePlay);
-        for (int k=0;k<10;k++)
+        for (int k=0;k<15;k++)
         {
             w=base;
             bool keeper=k==1 || k==2;
@@ -232,11 +254,30 @@ void advantage()
             w.CheckPeriodWhistle(); active(w);
             w.Ball.Pos.X=-12*dir;
             if (k==4) w.PendingShot.bActive=true;
-            if (k==5) w.AI.Team[team].Phase=ETeamPhase::Counter;
+            if (k==5)
+            {
+                auto& plan=w.AI.Team[team];
+                plan.Phase=ETeamPhase::Counter;
+                plan.Passer=id; plan.Receiver=id+1; plan.PassAge=.2f; plan.Flight=1.f;
+                plan.Destination={dir*24,0,0};
+                w.Players[id+1].Vel={dir*4,0,0};
+            }
             if (k==6) w.Ball.OwnerIdx=id;
             if (k==7) w.Ball.LastTouchPlayerIdx=id+1;
             if (k==8) w.Ball.Pos.X=18*dir;
             if (k==9) w.AI.ReboundTime=.65f;
+            if (k==10 || k==11)
+            {
+                auto& read=w.AI.Control;
+                read.Advantage=k==10?team:1-team;
+                auto& claim=read.Claim[read.Advantage];
+                claim.Player=read.Advantage*11+8;
+                claim.Point={dir*(k==10?8.f:-19.f),3.f,0};
+                w.Players[claim.Player].Vel={dir*4.5f,0,0};
+            }
+            if (k==12) w.Ball.Pos.X=-17.5f*dir;
+            if (k==13) w.Ref.DelayedFlag=true;
+            if (k==14) w.Ball.Pos.X=dir*17.5f;
             w.CheckPeriodWhistle();
             if (k==0 || k==1) ends(w,k?Cause::KeeperLong:Cause::Clearance);
             else active(w);
@@ -247,6 +288,20 @@ void advantage()
         w.Ball.LastTouchTeam=team;
         w.HandleBallBoundariesAndGoals();
         w.CheckPeriodWhistle();
+        // A final goal locks the clock at the dead ball, shows the reaction
+        // and gives the broadcaster a replay slot before the closing whistle.
+        // Neither a kickoff nor a premature curtain can break the shot.
+        const int sealed=w.Clock().Ticks;
+        const auto cut=w.RestartSerial;
+        assert(w.Phase==Phase::GoalScored && w.Ref.CloseAfterSignal);
+        for (int j=0;j<174;++j)
+        {
+            active(w);
+            assert(!w.IsClockRunning() && w.Clock().Ticks==sealed && w.Blackout()==0);
+            assert(w.RestartStage==(j<150?Stage::Reaction:Stage::FadeOut));
+            step(w);
+        }
+        assert(!w.Ref.CloseAfterSignal && w.RestartSerial==cut && w.Clock().Ticks==sealed);
         ends(w,Cause::DeadBall);
         assert(w.HomeGoals+w.AwayGoals==1);
         if(half==2)assert(w.Phase==Phase::FullTime);

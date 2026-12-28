@@ -5,6 +5,7 @@
 #include "Misc/FileHelper.h"
 #include "Misc/Paths.h"
 #include "PlayerPerformance.h"
+#include "PlayerContactExpression.h"
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "Data/FootballTypes.h"
@@ -16,7 +17,6 @@ struct FLookBook
 {
     TArray<FMatchLook> All;
     TMap<int32,FName> Players;
-    TMap<int32,int32> Numbers;
     bool Read()
     {
         FString Data;
@@ -56,13 +56,6 @@ struct FLookBook
                 if(LexTryParseString(Id,*E.Key))Players.Add(Id,FName(*E.Value->AsString()));
             }
         }
-        if(Config->TryGetObjectField(TEXT("numbers"),Map)){
-            for(const auto& E:(*Map)->Values){
-                int Id=0;int Number=0;
-                if(LexTryParseString(Id,*E.Key) && Id>0 && E.Value->TryGetNumber(Number) && Number>=1 && Number<=99)
-                    Numbers.Add(Id,Number);
-            }
-        }
         UE_LOG(LogTemp,Display,TEXT("Player appearances ready profiles=%d assignments=%d"),All.Num(),Players.Num());
         return All.Num()!=0;
     }
@@ -73,10 +66,10 @@ const FLookBook& CurrentLooks()
     return Book;
 }
 }
-int32 FMatchLook::Number(int32 PlayerId,int32 SquadIndex)
+int32 FMatchLook::PreviewNumber(int32 SquadIndex)
 {
     if(SquadIndex<0 || SquadIndex>=22)return 0;
-    if(const int32* Assigned=CurrentLooks().Numbers.Find(PlayerId))return *Assigned;
+    // Preview fallback only. Competitive numbers are selected from the club roster.
     return 1+SquadIndex%11;
 }
 const FMatchLook* FMatchLook::Find(int32 PlayerId,int32 SquadIndex,FName Override)
@@ -114,11 +107,14 @@ void FMatchFace::Bind(USkeletalMesh* Geometry)
 }
 
 void FMatchFace::Evaluate(USkeletalMeshComponent* Body,const FPlayerPresentation& View,
-            float Speed,float Reaction,float Strength,float Stamina,bool Celebration)
+            float Speed,float Reaction,float Strength,float Stamina,bool Celebration,const FPlayerProportions* Proportions)
 {
     if(Channels.IsEmpty() || !Style)return;
-    auto Shape=[&](FName Key,float Value){
-        if(const FName* Name=Channels.Find(Key))Body->SetMorphTarget(*Name,FMath::Clamp(Value,0.f,1.f),true);
+    auto Shape=[&](FName Key,float Value,float Minimum=0.f){
+        // A channel can occur on both the skin and the clothing. FBX may prefix either.
+        const float Clamped=FMath::Clamp(Value,Minimum,1.f);
+        for(auto It=Channels.CreateConstKeyIterator(Key);It;++It)
+            Body->SetMorphTarget(It.Value(),Clamped,Proportions==nullptr);
     };
     const float Offset=(LastIndex%19)*.632f;
     const float Period=3.25f+.194f*(LastIndex%8);
@@ -127,16 +123,20 @@ void FMatchFace::Evaluate(USkeletalMeshComponent* Body,const FPlayerPresentation
     const float Effort=FMath::Clamp(.13f+.53f*Speed/8.f+.29f*(1.f-Stamina/100.f),.1f,1.f);
     const float Breath=.5f+.5f*FMath::Sin(View.Clock*(2.85f+Effort*3.2f)+Offset);
     const bool Smile=Celebration || View.MotionName.ToString().StartsWith(TEXT("Cheer"));
+    const auto EffortFace=View.SharedContact && !Smile ? PlayerContact::Expression::Read(
+        View.Contest.Interaction,View.Contest.Take==TEXT("HoldShirt_2")) : PlayerContact::Expression{};
+    const float ToRight=FMath::Clamp(EffortFace.Side,-1.f,1.f);
     const float Flinch=FMath::Max3(Reaction,View.Flinch,(View.MotionName==TEXT("PainRoll") || View.MotionName==TEXT("WallHit"))?.82f:0.f);
     Shape(Style->Head,1.f);
     Shape(TEXT("ID_JawBridge_B"),.036f*(LastId>0?LastId%7:LastIndex%7));
-    Shape(TEXT("Blink_l"),Blink);Shape(TEXT("Blink_r"),Blink);
-    Shape(TEXT("Jaw_Breath"),Smile?.78f:Effort*(.32f+.53f*Breath));
-    Shape(TEXT("Nostril_Flare"),Effort*(.32f+.4f*Breath));
-    Shape(TEXT("Impact_Squint"),Flinch*.78f);
+    Shape(TEXT("Blink_l"),FMath::Max(Blink,EffortFace.Shut*(.96f+.04f*ToRight)));
+    Shape(TEXT("Blink_r"),FMath::Max(Blink,EffortFace.Shut*(.96f-.04f*ToRight)));
+    Shape(TEXT("Jaw_Breath"),Smile?.78f:Effort*(.32f+.53f*Breath)*(1.f-.66f*EffortFace.Tension)+EffortFace.Jaw);
+    Shape(TEXT("Nostril_Flare"),Effort*(.32f+.4f*Breath)+.47f*EffortFace.Exhale);
+    Shape(TEXT("Impact_Squint"),FMath::Max(Flinch*.78f,EffortFace.Tension));
     Shape(TEXT("Smile_l"),Smile?.78f:0.f);Shape(TEXT("Smile_r"),Smile?.68f:0.f);
-    Shape(TEXT("BrowLift_l"),Smile?.49f:.05f+Effort*.12f);
-    Shape(TEXT("BrowLift_r"),Smile?.44f:.06f+Effort*.14f);
+    Shape(TEXT("BrowLift_l"),Smile?.49f:.05f+Effort*.12f+EffortFace.Brow*(1.f+.24f*ToRight));
+    Shape(TEXT("BrowLift_r"),Smile?.44f:.06f+Effort*.14f+EffortFace.Brow*(1.f-.24f*ToRight));
     const float X=FMath::Clamp(-View.GazeYaw/82.f,-.64f,.64f),Y=FMath::Clamp(View.GazePitch/58.f,-.57f,.57f);
     Shape(TEXT("Gaze_Yaw_l"),X);Shape(TEXT("Gaze_Yaw_r"),X);
     Shape(TEXT("Gaze_YawNeg_l"),-X);Shape(TEXT("Gaze_YawNeg_r"),-X);
@@ -144,13 +144,53 @@ void FMatchFace::Evaluate(USkeletalMeshComponent* Body,const FPlayerPresentation
     Shape(TEXT("Gaze_PitchNeg_l"),-Y);Shape(TEXT("Gaze_PitchNeg_r"),-Y);
     const float Power=FMath::SmoothStep(53.f,95.f,Strength);
     const bool Fitted=!Style->Portrait.IsEmpty();
-    Shape(TEXT("MT_ArmMuscle"),Fitted?Style->Build[5]:Power*.61f);
-    Shape(TEXT("MT_ThighMuscle"),Fitted?Style->Build[3]:Power*.51f);
-    Shape(TEXT("MT_CalfMuscle"),Fitted?Style->Build[4]:Power*.47f);
-    Shape(TEXT("MT_ChestDepth"),(Fitted?Style->Build[1]:Power*.48f)+.13f*Breath);
-    Shape(TEXT("MT_ShoulderWidth"),Fitted?Style->Build[0]:Power*.37f);
-    Shape(TEXT("MT_WaistGirth"),(Fitted?Style->Build[2]:Power*.14f)+.09f*Breath);
-    Shape(TEXT("Cloth_WaistTension"),.09f+.27f*Effort+.15f*Flinch);
+    const float Defaults[]={Power*.37f,Power*.48f,Power*.14f,Power*.51f,Power*.47f,Power*.61f};
+    static const FName Shapes[]={TEXT("MT_ShoulderWidth"),TEXT("MT_ChestDepth"),TEXT("MT_WaistGirth"),
+        TEXT("MT_ThighMuscle"),TEXT("MT_CalfMuscle"),TEXT("MT_ArmMuscle")};
+    for(int32 I=0;I<6;++I){
+        float V=Fitted?Style->Build[I]:Defaults[I];
+        if(Proportions){
+            // Hand fitted bodies keep their identity. Explicit artist channels override the automatic blend.
+            const float Amount=Proportions->ExplicitFrame?1.f:Fitted?.36f:.91f;
+            V=FMath::Lerp(V,Proportions->Shape[I],Amount);
+        }
+        const float Air=I==1?.13f:I==2?.09f:0.f;
+        Shape(Shapes[I],V+Air*Breath,Proportions?-1.f:0.f);
+    }
+    Shape(TEXT("Cloth_WaistTension"),.09f+.27f*Effort+.15f*Flinch+EffortFace.Pull);
+    if(Proportions){
+        // Evaluate in the mesh axes after IK. Y is forward. Each corrective
+        // is unilateral and fades with its own anatomical driver.
+        auto Point=[&](FName Joint){return Body->GetSocketTransform(Joint,RTS_Component).GetLocation();};
+        struct FControl {
+            FName Hip,Knee,Ankle,Shoulder,Elbow,Wrist;
+            FName Flex,Lift,Fold,Split,Back,Hem,Arm,Quad,Calf,Shorts,Shirt;
+        };
+        static const FControl Side[]={
+            {TEXT("thigh_l"), TEXT("calf_l"), TEXT("foot_l"), TEXT("upperarm_l"), TEXT("lowerarm_l"), TEXT("hand_l"), TEXT("PSD_KneeFlex_Sprint_l"), TEXT("PSD_ShoulderUp_GKDive_l"), TEXT("PSD_HipFlex_HighKick_l"), TEXT("PSD_HipSplit_Block_l"), TEXT("PSD_ScapulaGlide_l"), TEXT("Cloth_HipPull_l"), TEXT("PSD_ElbowLoad_l"), TEXT("PSD_QuadDrive_l"), TEXT("PSD_CalfLoad_l"), TEXT("Cloth_ShortDrive_l"), TEXT("PSD_ThighRaise_Shirt_l")},
+            {TEXT("thigh_r"), TEXT("calf_r"), TEXT("foot_r"), TEXT("upperarm_r"), TEXT("lowerarm_r"), TEXT("hand_r"), TEXT("PSD_KneeFlex_Sprint_r"), TEXT("PSD_ShoulderUp_GKDive_r"), TEXT("PSD_HipFlex_HighKick_r"), TEXT("PSD_HipSplit_Block_r"), TEXT("PSD_ScapulaGlide_r"), TEXT("Cloth_HipPull_r"), TEXT("PSD_ElbowLoad_r"), TEXT("PSD_QuadDrive_r"), TEXT("PSD_CalfLoad_r"), TEXT("Cloth_ShortDrive_r"), TEXT("PSD_ThighRaise_Shirt_r")}
+        };
+        for(const FControl& S:Side){
+            const FVector Knee=Point(S.Knee),Elbow=Point(S.Elbow);
+            const FVector Thigh=(Knee-Point(S.Hip)).GetSafeNormal(),Shin=(Point(S.Ankle)-Knee).GetSafeNormal();
+            const FVector Arm=(Elbow-Point(S.Shoulder)).GetSafeNormal(),Fore=(Point(S.Wrist)-Elbow).GetSafeNormal();
+            const double Flex=1.-FVector::DotProduct(Thigh,Shin);
+            const double Ahead=FMath::SmoothStep(.46,.99,Thigh.Y),Out=FMath::SmoothStep(.41,.94,FMath::Abs(Thigh.X));
+            Shape(S.Flex,.72*FMath::SmoothStep(.42,1.49,Flex));
+            Shape(S.Lift,.69*FMath::SmoothStep(-.27,.67,Arm.Z));
+            Shape(S.Fold,.84*Ahead*(1.-Out*.4));
+            Shape(S.Split,.85*Out);
+            Shape(S.Back,FMath::SmoothStep(-.05,.82,Arm.Y));
+            Shape(S.Hem,FMath::SmoothStep(.24,.92,Thigh.Y));
+            Shape(S.Arm,FMath::SmoothStep(.36,1.18,1.-FVector::DotProduct(Arm,Fore)));
+            Shape(S.Quad,FMath::SmoothStep(.04,.89,Flex)*(.46+.54*Effort));
+            Shape(S.Calf,FMath::SmoothStep(.015,.58,Shin.Y+.18)*Effort);
+            Shape(S.Shorts,FMath::SmoothStep(.22,.98,Thigh.Y));
+            Shape(S.Shirt,FMath::SmoothStep(.5,.92,Ahead)*(1.-.4*Out));
+        }
+        Shape(TEXT("Cloth_DampDrape"),FMath::Clamp(.91f*View.Water+.25f*View.Snow+.15f*View.Fatigue,0.f,1.f));
+        return;
+    }
     auto P=[&](FName Joint){return Body->GetSocketLocation(Joint);};
     auto Correct=[&](FName Thigh,FName Knee,FName Foot,FName Upper,FName Fore,FName Bend,FName Raise){
         const FVector From=P(Knee);

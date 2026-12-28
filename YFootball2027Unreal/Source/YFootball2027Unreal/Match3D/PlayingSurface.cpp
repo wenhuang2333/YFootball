@@ -60,10 +60,22 @@ void APlayingSurface::Bind(UMaterialInstanceDynamic* M)
 void APlayingSurface::Upload()
 {
     using namespace PitchField;
-    auto* Region=new FUpdateTextureRegion2D(0,0,0,0,W,H);
-    uint8* Copy=static_cast<uint8*>(FMemory::Malloc(Field.Num()*sizeof(FColor)));
-    FMemory::Memcpy(Copy,Field.GetData(),Field.Num()*sizeof(FColor));
-    Impressions->UpdateTextureRegions(0,1,Region,W*sizeof(FColor),sizeof(FColor),Copy,
+    if (ChangedField.Width()<=0 || ChangedField.Height()<=0) return;
+    // One packed sub-rectangle, with aligned row stride and zero source
+    // offsets on Metal. The render thread owns this copy until completion.
+    const int X=ChangedField.Min.X & ~63, Y=ChangedField.Min.Y;
+    const int Width=FMath::Min(W,(ChangedField.Max.X+63)&~63)-X;
+    const int Height=ChangedField.Height();
+    const uint32 Stride=Width*sizeof(FColor);
+    auto* Region=new FUpdateTextureRegion2D(X,Y,0,0,Width,Height);
+    uint8* Copy=static_cast<uint8*>(FMemory::Malloc(Stride*Height));
+    if(Width==W) FMemory::Memcpy(Copy,Field.GetData()+Y*W,Stride*Height);
+    else for(int I=0; I<Height; ++I)
+        FMemory::Memcpy(Copy+I*Stride,Field.GetData()+(Y+I)*W+X,Stride);
+    UploadedBytes+=Stride*Height;
+    ++UploadCount;
+    ChangedField=FIntRect(W,H,0,0);
+    Impressions->UpdateTextureRegions(0,1,Region,Stride,sizeof(FColor),Copy,
         [](uint8* Data,const FUpdateTextureRegion2D* Rect){FMemory::Free(Data);delete Rect;});
 }
 void APlayingSurface::ResetPitch()
@@ -71,6 +83,9 @@ void APlayingSurface::ResetPitch()
     Clock=0;Marks.Reset();Bits.Reset();LastCenter={-99999,-99999};
     Drops->ClearInstances();Chaff->ClearInstances();Mud->ClearInstances();
     Field.Init(FColor::White,PitchField::W*PitchField::H);
+    RecoverRows.Init(FIntPoint(PitchField::W,0),PitchField::H);
+    ChangedField=FIntRect(0,0,PitchField::W,PitchField::H);
+    UploadedBytes=0; UploadCount=0;
     FMemory::Memzero(ToStep); FMemory::Memzero(Left);FMemory::Memzero(Planted);
     WasRolling=false;LastLanding=0;PreviousHalf=0;LastMinute=-1;Elapsed=Recovery=0;
     for (UMaterialInstanceDynamic* M:Materials) M->SetScalarParameterValue(TEXT("Progress"),0.f);
@@ -94,6 +109,11 @@ void APlayingSurface::Stroke(FVector2D A,FVector2D B,bool Ball,bool Slide,float 
         {
             const float K=1.f-float(FVector2D::Distance(P,FVector2D(X+.5,Y+.5)))/Radius;
             if (K<=0) continue;
+            auto& Span=RecoverRows[Y];
+            Span.X=FMath::Min(Span.X,X);
+            Span.Y=FMath::Max(Span.Y,X+1);
+            ChangedField.Min=ChangedField.Min.ComponentMin(FIntPoint(X,Y));
+            ChangedField.Max=ChangedField.Max.ComponentMax(FIntPoint(X+1,Y+1));
             auto& V=Field[Y*W+X];
             const auto Lower=[K](int Old,float Amount){return uint8(FMath::Max(0,Old-FMath::RoundToInt(K*Amount)));};
             V.R=Lower(V.R,Ball?.25f:(Slide?32.f:12.f)*(1+Wet));
@@ -276,7 +296,13 @@ void APlayingSurface::Advance(float Seconds,float Rain,float Snow)
     if (Drifts->IsVisible()!=ShowSnow) Drifts->SetVisibility(ShowSnow);
     EyeHeight=Height;
     if (!Manager.IsValid() || !Manager->IsMatchPaused()) Particles(Seconds);
-    if (ShowGrass || ShowSnow) Detail(false);
+    // A forced refresh later in this frame will also pick up the new
+    // camera centre. Do not rasterize that same patch twice.
+    const bool Advancing=Manager.IsValid() && Manager->GetViewMode()==EAppViewMode::Live3DMatch &&
+        !Manager->IsMatchPaused() && InGame && Elapsed+Seconds>=.125f &&
+        Manager->GetSimWorld().Phase==YSim::EMatchPhase::LivePlay &&
+        Manager->GetSimWorld().MatchMinutes>LastMinute;
+    if ((ShowGrass || ShowSnow) && !Advancing) Detail(false);
     if (!Manager.IsValid())
     {
         TActorIterator<AFootballMatchManager> It(GetWorld());
@@ -303,10 +329,25 @@ void APlayingSurface::Advance(float Seconds,float Rain,float Snow)
     {
         Recovery=0;
         const int Refill=Snow>.1f?10:32;
-        for (auto& V:Field)
+        for(int Y=0;Y<PitchField::H;++Y)
         {
-            V.G=uint8(FMath::Min(255,V.G+21));
-            V.B=uint8(FMath::Min(255,V.B+Refill));
+            auto& Span=RecoverRows[Y];
+            if (Span.X>=Span.Y) continue;
+            ChangedField.Min=ChangedField.Min.ComponentMin(FIntPoint(Span.X,Y));
+            ChangedField.Max=ChangedField.Max.ComponentMax(FIntPoint(Span.Y,Y+1));
+            FIntPoint Next(PitchField::W,0);
+            for(int X=Span.X; X<Span.Y; ++X)
+            {
+                auto& V=Field[Y*PitchField::W+X];
+                V.G=uint8(FMath::Min(255,V.G+21));
+                V.B=uint8(FMath::Min(255,V.B+Refill));
+                if(V.G!=255 || V.B!=255)
+                {
+                    Next.X=FMath::Min(X,Next.X);
+                    Next.Y=X+1;
+                }
+            }
+            Span=Next;
         }
     }
     // Preserve short-lived bounces between 8 Hz turf samples. Never draw the aerial chord.
@@ -367,6 +408,8 @@ void APlayingSurface::Advance(float Seconds,float Rain,float Snow)
     {
         int Touched=0;
         for (const auto& V:Field) Touched+=V.R<255;
+        UE_LOG(LogTemp,Display,TEXT("Surface59 uploads=%d bytes=%llu fullBytes=%llu"),UploadCount,
+            (unsigned long long)UploadedBytes,(unsigned long long)UploadCount*PitchField::W*PitchField::H*4ull);
         UE_LOG(LogTemp,Display,TEXT("Turf minute %.2f worn cells %d"),W.MatchMinutes,Touched);
     }
     if (ShowGrass || ShowSnow) Detail(true);

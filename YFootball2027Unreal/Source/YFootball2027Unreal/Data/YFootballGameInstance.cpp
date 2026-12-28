@@ -218,6 +218,9 @@ void UYFootballGameInstance::CreateFallbackDatabase()
 void UYFootballGameInstance::InitStarterClubState()
 {
 	OwnedPlayers.Reset();
+	ShirtNumbers.Reset();
+    bPreserveBenchVacancies = false;
+    BenchIndices.Reset();
 	StartingXI.Reset();
 	LedgerHistory.Reset();
 
@@ -532,8 +535,9 @@ void UYFootballGameInstance::EnsureSquadIntegrity()
 			Used.Add(BenchIndices[i]);
 	}
 	if (BenchIndices.Num() > YFTactics::BenchSlotCount) BenchIndices.SetNum(YFTactics::BenchSlotCount);
-	// Auto-fill bench up to 12 by highest OVR from remaining players
-	if (BenchIndices.Num() < YFTactics::BenchSlotCount)
+	// An explicitly vacated seat must remain free after saving or changing formations.
+    if (BenchIndices.Num() >= YFTactics::BenchSlotCount) bPreserveBenchVacancies = false;
+	if (!bPreserveBenchVacancies && BenchIndices.Num() < YFTactics::BenchSlotCount)
 	{
 		TArray<int32> Rest;
 		for (int32 i = 0; i < OwnedPlayers.Num(); ++i) if (!Used.Contains(i)) Rest.Add(i);
@@ -544,6 +548,7 @@ void UYFootballGameInstance::EnsureSquadIntegrity()
 			BenchIndices.Add(Idx);
 		}
 	}
+	RefreshShirtNumbers();
 }
 
 void UYFootballGameInstance::AutoPickBestLineup()
@@ -1092,6 +1097,7 @@ TArray<FFootballPlayerCard> UYFootballGameInstance::BuildOpponentXICards(int32 O
 FMatchSettlementReport UYFootballGameInstance::RunQuickSimMatch()
 {
 	// Statistically aligned Poisson Quick-Sim powered by Role-Weighted Ratings + ATT/MID/DEF Line Balance + Team Spirits!
+	ResolveMatchVenue(ActiveOpponentClubId);
 	const FFootballClubInfo Opp = GetClubById(ActiveOpponentClubId);
 	const FLineBalanceSummary Bal = GetSquadLineBalance();
 	FPlayerMatchStats Probe;
@@ -1124,6 +1130,7 @@ FMatchSettlementReport UYFootballGameInstance::RunQuickSimMatch()
 	};
 
 	FMatchSettlementReport Rep;
+    Rep.MatchId=FGuid::NewGuid().ToString(EGuidFormats::Digits);
 	Rep.OpponentClubId = Opp.Id;
 	Rep.OpponentNameCN = Opp.NameCN;
 	Rep.HomeGoals = SamplePoisson(LambdaH);
@@ -1148,29 +1155,42 @@ FMatchSettlementReport UYFootballGameInstance::RunQuickSimMatch()
 	return Rep;
 }
 
-void UYFootballGameInstance::ApplyMatchSettlement(const FMatchSettlementReport& Report, const FYFChemistryPreview& Kickoff)
+void UYFootballGameInstance::ApplyMatchSettlement(const FMatchSettlementReport& Report, const FYFChemistryPreview& Kickoff,
+        const TMap<int32, FYFLiveContribution>* LiveLoad)
 {
-	ChemistryScore = Kickoff.After();
+	if (Report.bEventMatch || (!Report.MatchId.IsEmpty() && Report.MatchId == LastMatchReport.MatchId)) return;
+    ChemistryScore = Kickoff.After();
 	BeforeEdit.Reset();
 	FMatchSettlementReport FinalRep = Report;
 	// Gate receipts + Win/Draw bonus modified by active Team Spirits (applied BEFORE post-match spirit transition!)
 	const int64 TicketRev = EstimateMatchTicketRevenue();
-	const int64 RawResultBonus = (FinalRep.HomeGoals > FinalRep.AwayGoals) ? 28000 : ((FinalRep.HomeGoals == FinalRep.AwayGoals) ? 12000 : 4000);
+	const int64 RawResultBonus = (FinalRep.Outcome() > 0) ? 28000 : ((FinalRep.Outcome() == 0) ? 12000 : 4000);
 	const float SpiritBonusMul = YFTeamSpirit::GetMatchBonusMultiplier(ClubSpiritState);
 	const int64 ResultBonus = FMath::RoundToInt64((double)RawResultBonus * (double)SpiritBonusMul);
 	FinalRep.MatchRevenueEur = TicketRev + ResultBonus;
 	PostLedger(FString::Printf(TEXT("比赛日收入 vs %s (%d-%d)"), *FinalRep.OpponentNameCN, FinalRep.HomeGoals, FinalRep.AwayGoals), FinalRep.MatchRevenueEur);
 
 	// Track lifetime club match totals & process Team Spirit state transitions
-	const int32 MatchOutcome = (FinalRep.HomeGoals > FinalRep.AwayGoals) ? 1 : ((FinalRep.HomeGoals == FinalRep.AwayGoals) ? 0 : -1);
+	const int32 MatchOutcome = FinalRep.Outcome();
 	TotalMatchesPlayed++;
 	if (MatchOutcome > 0) TotalMatchesWon++;
 	else if (MatchOutcome == 0) TotalMatchesDrawn++;
 	else TotalMatchesLost++;
 	LastSpiritChangeMsg = YFTeamSpirit::ProcessMatchOutcome(ClubSpiritState, MatchOutcome);
 
-	// Update league table
-	for (FFootballClubInfo& C : LeagueClubs)
+	// Never consume another opponent's fixture.
+    const bool CupToday = UserCupFixtures.ContainsByPredicate([this](const FCupCalendarFixture& Cup)
+    {
+        return Cup.DayOfSeason == CalendarDayOfSeason;
+    });
+    FLeagueFixture* Fixture = CupToday ? nullptr : LeagueFixtures.FindByPredicate([&](const FLeagueFixture& F)
+    {
+        return !F.bPlayed && F.Round == CurrentRoundIndex + 1 &&
+            ((F.HomeClubId == UserClubNumericId && F.AwayClubId == FinalRep.OpponentClubId) ||
+             (F.AwayClubId == UserClubNumericId && F.HomeClubId == FinalRep.OpponentClubId));
+    });
+    if (Fixture)
+    for (FFootballClubInfo& C : LeagueClubs)
 	{
 		if (C.Id == UserClubNumericId)
 		{
@@ -1189,42 +1209,57 @@ void UYFootballGameInstance::ApplyMatchSettlement(const FMatchSettlementReport& 
 	}
 
 	// Drain starter energy, grant fame & match EXP (levels grant Skill Points!)
-	const int32 StarterExp = (FinalRep.HomeGoals > FinalRep.AwayGoals) ? 140 : ((FinalRep.HomeGoals == FinalRep.AwayGoals) ? 95 : 70);
-	for (int32 Idx : StartingXI)
-	{
-		if (OwnedPlayers.IsValidIndex(Idx))
+	const int32 StarterExp = (FinalRep.Outcome() > 0) ? 140 : ((FinalRep.Outcome() == 0) ? 95 : 70);
+    if (LiveLoad)
+    {
+        // Only participants appear in live load. A substitute can come off again.
+        for (const auto& Entry : *LiveLoad)
+        {
+            if (!OwnedPlayers.IsValidIndex(Entry.Key)) continue;
+            auto& Player = OwnedPlayers[Entry.Key];
+            Player.Energy = FMath::Max(15.f,Player.Energy - Entry.Value.Energy);
+            ++Player.SeasonApps;
+            Player.SeasonGoals += Entry.Value.Goals;
+            Player.SeasonAssists += Entry.Value.Assists;
+            const float Fraction = FMath::Clamp(Entry.Value.Minutes / 90.f,0.f,1.f);
+            Player.Fame += FMath::RoundToInt((FinalRep.Outcome() > 0 ? 24.f : 10.f)*Fraction);
+            YFTactics::GrantPlayerExp(Player,FMath::Max(1,FMath::RoundToInt(StarterExp*Fraction)));
+        }
+    }
+    else
+    {
+		for (int32 Idx : StartingXI)
 		{
-			OwnedPlayers[Idx].Energy = FMath::Max(20.f, OwnedPlayers[Idx].Energy - FMath::FRandRange(14.f, 24.f));
-			OwnedPlayers[Idx].SeasonApps++;
-			OwnedPlayers[Idx].Fame += (FinalRep.HomeGoals > FinalRep.AwayGoals) ? 24 : 10;
-			YFTactics::GrantPlayerExp(OwnedPlayers[Idx], StarterExp);
+			if (OwnedPlayers.IsValidIndex(Idx))
+			{
+				OwnedPlayers[Idx].Energy = FMath::Max(20.f, OwnedPlayers[Idx].Energy - FMath::FRandRange(14.f, 24.f));
+				OwnedPlayers[Idx].SeasonApps++;
+				OwnedPlayers[Idx].Fame += (FinalRep.Outcome() > 0) ? 24 : 10;
+				YFTactics::GrantPlayerExp(OwnedPlayers[Idx], StarterExp);
+			}
 		}
-	}
-	for (int32 Idx : BenchIndices)
-	{
-		if (OwnedPlayers.IsValidIndex(Idx))
+		for (int32 Idx : BenchIndices)
 		{
-			YFTactics::GrantPlayerExp(OwnedPlayers[Idx], StarterExp / 3);
+			if (OwnedPlayers.IsValidIndex(Idx))
+			{
+				YFTactics::GrantPlayerExp(OwnedPlayers[Idx], StarterExp / 3);
+			}
 		}
-	}
+    }
 
-	for (FLeagueFixture& F : LeagueFixtures)
-	{
-		if (!F.bPlayed && F.Round == CurrentRoundIndex + 1 && (F.HomeClubId == UserClubNumericId || F.AwayClubId == UserClubNumericId))
-		{
-			F.bPlayed = true;
-			F.HomeGoals = (F.HomeClubId == UserClubNumericId) ? FinalRep.HomeGoals : FinalRep.AwayGoals;
-			F.AwayGoals = (F.HomeClubId == UserClubNumericId) ? FinalRep.AwayGoals : FinalRep.HomeGoals;
-			break;
-		}
-	}
-	SimulateOtherFixturesForRound(CurrentRoundIndex);
-
-	CurrentRoundIndex++;
 	LastMatchReport = FinalRep;
-	bHasPendingMatchSummary = true;
-	AdvanceOneDay();
-	SaveLocalClubCache();
+    bHasPendingMatchSummary = true;
+    if (Fixture)
+    {
+        Fixture->bPlayed = true;
+        const bool Home = Fixture->HomeClubId == UserClubNumericId;
+        Fixture->HomeGoals = Home ? FinalRep.HomeGoals : FinalRep.AwayGoals;
+        Fixture->AwayGoals = Home ? FinalRep.AwayGoals : FinalRep.HomeGoals;
+        SimulateOtherFixturesForRound(CurrentRoundIndex);
+        ++CurrentRoundIndex;
+    }
+    if (Fixture || CupToday) AdvanceOneDay();
+    SaveLocalClubCache();
 	if (IsOnline())
 	{
 		PushPlayerStateToServer();

@@ -654,6 +654,116 @@ static void ReviewRestarts(UWorld* World,ACameraActor* Camera,int32 N,AFootballP
     }
 }
 
+// Only invoked in an isolated -game review. One six-player formation is kept
+// throughout its list so repeated samples do not reload a rig or costume.
+static void ReviewSkin57(UWorld* World, ACameraActor* Lens,
+    const TArray<TWeakObjectPtr<AFootballPlayerActor>>& Models,const TArray<FString>& List,int32 Frame)
+{
+    static int32 CaptureAt=INDEX_NONE;
+    static int32 PreviousGroup=INDEX_NONE;
+    if(!List.IsValidIndex(Frame) || !Lens || Models.Num()!=6)return;
+    if(Frame==0){
+        PreviousGroup=INDEX_NONE;
+        for(TActorIterator<AFootballBallActor> B(World);B;++B)B->SetActorHiddenInGame(true);
+    }
+    TArray<FString> Row;
+    List[Frame].ParseIntoArrayWS(Row);
+    if(Row.Num()<17 || Row.Num()>77 || (Row.Num()-5)%12){
+        UE_LOG(LogTemp,Error,TEXT("Skin57 invalid row %d"),Frame);return;
+    }
+    const int32 Group=FCString::Atoi(*Row[0]);
+    const FName Take(*Row[1]);
+    const int32 Index=FCString::Atoi(*Row[2]);
+    const bool Mirror=(FCString::Atoi(*Row[3])&1)!=0;
+    const bool Gloves=FCString::Atoi(*Row[4])!=0;
+    const auto* C=FPlayerMotionBank::Get().Find(Take);
+    const bool HoldPass=FParse::Param(FCommandLine::Get(),TEXT("GripReview59"));
+    const bool GroundPass=FParse::Param(FCommandLine::Get(),TEXT("GroundReview59"));
+    const bool Travel=GroundPass && FCString::Atoi(*Row[3])>=2;
+    if(!C || (GroundPass?(Index<0 || Index>=C->Frames || C->FloorFrames.IsEmpty()):
+       HoldPass?!C->Cradle.IsValidIndex(Index-C->CradleStart):!C->Contacts.IsValidIndex(Index))){
+        UE_LOG(LogTemp,Error,TEXT("Skin57 missing event %d"),Frame);return;
+    }
+    const int32 Count=(Row.Num()-5)/12;
+    const FVector Center(782.,560.,0.);
+    if(Group!=PreviousGroup){
+        for(auto& Model:Models)Model->SetActorHiddenInGame(true);
+        const FVector Eye=Center+(GroundPass?FVector(1655.,-221.,290.):FVector(1144.,70.,145.));
+        Lens->SetActorLocationAndRotation(Eye,(Center+FVector(0.,0.,GroundPass?61.:103.)-Eye).Rotation());
+    }
+    for(int32 I=0;I<Count;++I){
+        const int32 Base=5+I*12;
+        auto Read=[&](int32 J){return FCString::Atof(*Row[Base+J]);};
+        auto* Player=Models[I].Get();
+        if(Group!=PreviousGroup){
+            Player->ConfigureAppearance(Gloves?1:0,Gloves,Read(1)*.01f,Read(2),Gloves?
+                FLinearColor(.025,.29,.183):FLinearColor(.61,.014,.021),FLinearColor(.03,.035,.044));
+            TArray<float> FrameShape;
+            for(int32 J=6;J<12;++J)FrameShape.Add(Read(J));
+            if(!Player->SetPlayerBodyProfile(Read(3),Read(4),0.f,0.f,FrameShape)){
+                UE_LOG(LogTemp,Error,TEXT("Skin57 profile error %d"),Frame);return;
+            }
+            Player->SetActorLocationAndRotation(Center+FVector(0.,(I-(Count-1)*.5)*174.,0.),FRotator::ZeroRotator);
+            Player->SetActorHiddenInGame(false);
+        }
+        if(GroundPass){
+            if(!Player->SamplePresentation(Take,Index/60.f,Mirror,Travel)){
+                UE_LOG(LogTemp,Error,TEXT("Support59 pose error %d actor %d"),Frame,I);return;
+            }
+            auto Z=[&](FName Part){return Player->PresentationPoint(Part).Z-Player->GetActorLocation().Z;};
+            const FVector Pelvis=Player->PresentationPoint(TEXT("pelvis"));
+            const FVector At=Center+FVector(0.,(I-(Count-1)*.5)*264.,0.);
+            Player->AddActorWorldOffset(FVector(At.X-Pelvis.X,At.Y-Pelvis.Y,0.));
+            UE_LOG(LogTemp,Display,TEXT("Support59 pose %s %s %d %d %d %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f %.6f"),
+                *Row[Base],*Row[1],Index,Mirror,Travel,
+                Z(TEXT("pelvis")),Z(TEXT("head")),Z(TEXT("calf_l")),Z(TEXT("calf_r")),
+                Z(TEXT("foot_l")),Z(TEXT("foot_r")),Z(TEXT("lowerarm_l")),Z(TEXT("lowerarm_r")),
+                Z(TEXT("hand_l")),Z(TEXT("hand_r")));
+            continue;
+        }
+        if(HoldPass){
+            FVector LeftCenter,RightCenter;
+            if(!Player->SamplePresentation(Take,Index/60.f,Mirror,false) ||
+               !Player->PresentationGloveCenters(LeftCenter,RightCenter) ||
+               LeftCenter.ContainsNaN() || RightCenter.ContainsNaN()){
+                UE_LOG(LogTemp,Error,TEXT("Hold59 pose error %d actor %d"),Frame,I);return;
+            }
+            const FVector Centre=(LeftCenter+RightCenter)*.5-Player->GetActorLocation();
+            const FVector L=Player->PresentationPoint(TEXT("hand_l"))-Player->GetActorLocation();
+            const FVector R=Player->PresentationPoint(TEXT("hand_r"))-Player->GetActorLocation();
+            UE_LOG(LogTemp,Display,TEXT("Hold59 pose %s %s %d %d %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f %.5f"),
+                *Row[Base],*Row[1],Index,Mirror,Centre.X,Centre.Y,Centre.Z,
+                L.X,L.Y,L.Z,R.X,R.Y,R.Z,10.*FVector::Dist(LeftCenter,RightCenter));
+            continue;
+        }
+        FVector Point,Direction;
+        if(!Player->SampleAuthoredPose(Take,C->Contacts[Index]/60.f,Mirror,false,false) ||
+            !Player->PresentationContact(Take,Index,Mirror,Point,Direction) || Point.ContainsNaN() ||
+            !FMath::IsNearlyEqual(Direction.SizeSquared(),1.,.00001)){
+            UE_LOG(LogTemp,Error,TEXT("Skin57 registration error row %d actor %d"),Frame,I);return;
+        }
+        Point-=Player->GetActorLocation();
+        UE_LOG(LogTemp,Display,TEXT("Skin57 hit %s %s %d %d %.5f %.5f %.5f %.6f %.6f %.6f"),
+            *Row[Base],*Row[1],Index,Mirror,Point.X,Point.Y,Point.Z,Direction.X,Direction.Y,Direction.Z);
+    }
+    // The camera manager still has the old view on the first tick after SetViewTarget.
+    // Keep sampling every row and give the lens and the new kit four ticks to settle.
+    if(Group!=PreviousGroup)CaptureAt=Frame+4;
+    if(Frame==CaptureAt){
+        UE_LOG(LogTemp,Display,TEXT("Body review image group=%d row=%d take=%s index=%d"),Group,Frame,*Row[1],Index);
+        const FString Name=FString::Printf(TEXT("Perf34_%s_Group_%02d"),GroundPass?TEXT("Support"):HoldPass?TEXT("Hold"):TEXT("Skin"),Group);
+        FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/(Name+TEXT(".png")),false,false);
+    }
+    PreviousGroup=Group;
+    if(Frame==List.Num()-1){
+        if(GroundPass){UE_LOG(LogTemp,Display,TEXT("Support59 sweep complete rows=%d"),List.Num());}
+        else if(HoldPass){UE_LOG(LogTemp,Display,TEXT("Hold59 sweep complete rows=%d"),List.Num());}
+        else{UE_LOG(LogTemp,Display,TEXT("Skin57 sweep complete rows=%d"),List.Num());}
+    }
+}
+
+#include "GreetingReview.inl"
+#include "PlayerContactReview.inl"
 void ReviewPerformance(UWorld* World,APlayerController* PC,int32 Frame)
 {
     // This review exists in editor -game only. No staged positions are read by a match.
@@ -686,6 +796,19 @@ void ReviewPerformance(UWorld* World,APlayerController* PC,int32 Frame)
             A->SetActorHiddenInGame(true);
             Models.Add(A);
         }
+    }
+    if(FParse::Param(FCommandLine::Get(),TEXT("DuelReview"))){
+        ReviewContactCourse(World,Lens.Get(),Models,Shots,Frame-42);
+        return;
+    }
+    if(FParse::Param(FCommandLine::Get(),TEXT("GreetingReview60"))){
+        ReviewGreeting60(World,Lens.Get(),Models,Shots,Frame-42);
+        return;
+    }
+    if(FParse::Param(FCommandLine::Get(),TEXT("SurfaceReview57")) || FParse::Param(FCommandLine::Get(),TEXT("GripReview59")) ||
+       FParse::Param(FCommandLine::Get(),TEXT("GroundReview59"))){
+        ReviewSkin57(World,Lens.Get(),Models,Shots,Frame-42);
+        return;
     }
     if(FParse::Param(FCommandLine::Get(),TEXT("Restarts47"))){
         if(Models.Num()==6)ReviewRestarts(World,Lens.Get(),Frame-42,Models[0].Get(),Models[5].Get());
@@ -722,6 +845,84 @@ void ReviewPerformance(UWorld* World,APlayerController* PC,int32 Frame)
     const int32 K=(Frame-42)/Hold;
     if(!Shots.IsValidIndex(K) || !Lens.IsValid() || Models.Num()!=6)return;
     TArray<FString> Row;Shots[K].ParseIntoArrayWS(Row);
+    if(FParse::Param(FCommandLine::Get(),TEXT("BodyReview56"))){
+        // Rows contain a pose, sample, camera angle, spacing and one to three complete frames.
+        if(Row.Num()<16 || (Row.Num()-4)%12){UE_LOG(LogTemp,Error,TEXT("Body56 bad row %d"),K);return;}
+        const int32 Count=(Row.Num()-4)/12,Beat=(Frame-42)%Hold;
+        if(Count>3)return;
+        const FName Take(*Row[0]);
+        const auto* Sequence=Bank.Find(Take);
+        if(!Sequence){UE_LOG(LogTemp,Error,TEXT("No performance clip: %s"),*Row[0]);return;}
+        const int32 SampleIndex=FMath::Clamp(FCString::Atoi(*Row[1])+Beat-Hold+2,0,Sequence->Frames-1);
+        const double Angle=FMath::DegreesToRadians(FCString::Atod(*Row[2]));
+        const double Width=FCString::Atod(*Row[3]);
+        const FVector Facing(FMath::Cos(Angle),FMath::Sin(Angle),0.);
+        const FVector Across(Facing.Y,-Facing.X,0.);
+        const FVector Center(782.,560.,0.);
+        static TWeakObjectPtr<AFootballBallActor> Samples[3];
+        const bool ShowEvent=FParse::Param(FCommandLine::Get(),TEXT("ContactPhoto57"));
+        if(Beat==0){
+            for(auto& Model:Models)Model->SetActorHiddenInGame(true);
+            for(TActorIterator<AFootballBallActor> B(World);B;++B)B->SetActorHiddenInGame(true);
+        }
+        for(int32 I=0;I<Count;++I){
+            const int32 A=4+12*I;
+            auto Read=[&](int32 J){return FCString::Atof(*Row[A+J]);};
+            const bool Goal=Read(5)>.5f;
+            AFootballPlayerActor* Player=Models[I].Get();
+            const double Offset=(I-(Count-1)*.5)*Width;
+            if(Beat==0){
+                Player->ConfigureAppearance(0,Goal,Read(1)*.01f,Read(2),
+                    Goal?FLinearColor(.045,.37,.21):FLinearColor(.59,.009,.016),FLinearColor(.022,.028,.046));
+                TArray<float> Sizes;
+                for(int32 J=6;J<12;++J)Sizes.Add(Read(J));
+                if(!Player->SetPlayerBodyProfile(Read(3),Read(4),0.f,0.f,Sizes)){
+                    UE_LOG(LogTemp,Error,TEXT("Body56 formation unavailable %s"),*Row[A]);return;
+                }
+                Player->SetPresentationNumber(Goal?1:7+I);
+                Player->SetActorLocationAndRotation(Center+Across*Offset,FRotator::ZeroRotator);
+                Player->SetActorHiddenInGame(false);
+            }
+            if(!Player->SamplePresentation(Take,SampleIndex/60.f,false,false)){
+                UE_LOG(LogTemp,Error,TEXT("Body56 could not pose %s"),*Row[A]);return;
+            }
+            if(ShowEvent && SampleIndex==FCString::Atoi(*Row[1])){
+                const int32 EventIndex=Sequence->Contacts.IndexOfByKey(SampleIndex);
+                FVector Point,Normal;
+                if(!Player->PresentationContact(Take,EventIndex,false,Point,Normal)){
+                    UE_LOG(LogTemp,Error,TEXT("Skin57 missing photo anchor %s"),*Row[0]);return;
+                }
+                if(!Samples[I].IsValid())Samples[I]=World->SpawnActor<AFootballBallActor>();
+                if(!Samples[I].IsValid())return;
+                Samples[I]->SetActorHiddenInGame(false);
+                FVector LeftCenter,RightCenter;
+                Samples[I]->SetActorLocation(Player->PresentationGloveCenters(LeftCenter,RightCenter)?
+                    (LeftCenter+RightCenter)*.5:Point+Normal*(100.*YSim::BallRadius));
+            }
+            if(Beat==Hold-2){
+                auto Joint=[&](FName N){return Player->PresentationPoint(N);};
+                auto Length=[&](FName P,FName Q){return FVector::Dist(Joint(P),Joint(Q));};
+                FVector L,T,R,U;
+                Player->BootEnds(0,L,T);Player->BootEnds(1,R,U);
+                UE_LOG(LogTemp,Display,TEXT("Body56 review=%d label=%s clip=%s sample=%d h=%.2f leg=%.3f span=%.3f hip=%.3f head=%.3f toe=%.3f,%.3f heel=%.3f,%.3f"),
+                    K,*Row[A],*Take.ToString(),SampleIndex,Read(1),
+                    Length(TEXT("thigh_l"),TEXT("calf_l"))+Length(TEXT("calf_l"),TEXT("foot_l")),
+                    Length(TEXT("upperarm_r"),TEXT("lowerarm_r"))+Length(TEXT("lowerarm_r"),TEXT("hand_r")),
+                    Joint(TEXT("pelvis")).Z,Joint(TEXT("head")).Z,T.Z,U.Z,L.Z,R.Z);
+            }
+        }
+        const double Range=FMath::Max(432.,Width*Count*1.14);
+        const double Height=Take==TEXT("HighCatch") || Take==TEXT("Claim")?135.:101.;
+        const FVector Aim=Center+FVector(0.,0.,Height);
+        const FVector Eye=Aim+Facing*Range+FVector(0.,0.,26.);
+        Lens->SetActorLocationAndRotation(Eye,(Aim-Eye).Rotation());
+        if(Beat==Hold-2){
+            const FString Name=FString::Printf(TEXT("Perf34_Frame_%02d_%s_%03d"),K,*Row[0],SampleIndex);
+            if(FParse::Param(FCommandLine::Get(),TEXT("PlayerMeasureOnly"))){UE_LOG(LogTemp,Display,TEXT("PlayerMeasure %s"),*Name);}
+            else{FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/(Name+TEXT(".png")),false,false);}
+        }
+        return;
+    }
     if(Row.Num()<8)return;
     FName Look;
     if(Row.Last().StartsWith(TEXT("@"))){
@@ -799,19 +1000,25 @@ void ReviewPerformance(UWorld* World,APlayerController* PC,int32 Frame)
     Lens->SetActorLocationAndRotation(Eye,(Center-Eye).Rotation());
     if(Offset==0){
         const FString Name=FString::Printf(TEXT("Perf34_%03d_%s_%03d"),K,*Row[0],T);
-        FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/(Name+TEXT(".png")),false,false);
+        if(FParse::Param(FCommandLine::Get(),TEXT("PlayerMeasureOnly"))){UE_LOG(LogTemp,Display,TEXT("PlayerMeasure %s"),*Name);}
+        else{FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/(Name+TEXT(".png")),false,false);}
     }
 }
 #endif
 
 #if WITH_EDITOR
 #include "FootballMatchManager.h"
+#include "FiveStarMatchShots.inl"
 
 // Optional sideline observer. No input, time scaling, actor transforms, clip overrides
 // or event injection. Record real competition separately from rehearsal and performance runs.
 void ReviewLiveAthletes(AFootballMatchManager* Manager,APlayerController* PC,int32 Frame,int32 Weather)
 {
     if(!Manager || !PC)return;
+    if(FParse::Param(FCommandLine::Get(),TEXT("YFStarObserver"))){
+        ObserveFiveStarMatch(Manager,PC,Frame);
+        return;
+    }
     const auto& W=Manager->GetSimWorld();
     static TWeakObjectPtr<ACameraActor> Lens;
     static TWeakObjectPtr<AActor> ReturnView;

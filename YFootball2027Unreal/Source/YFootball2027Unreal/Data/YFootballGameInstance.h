@@ -147,7 +147,12 @@ public:
 	void FetchServerEventDetail(const FString& EventId);
 	void SearchServerCards(const FString& Query, const FString& Series = TEXT(""), int32 Page = 0);
 	void PullGachaAsync(const FString& PoolId, int32 PullCount, EFootballZone TargetZone);
-	void SettleEventStageAsync(const FString& EventId, const FString& StageId, int32 GoalsFor, int32 GoalsAgainst, bool bCompleted);
+	#if WITH_EDITOR
+    static bool ReviewResultTransfer();
+#endif
+    FString PendingResultFolder() const;
+    void RetryEventResults();
+    FString EventSyncStatus, InFlightReport;
 
 	// ---- Core Actions & Seasonal Calendar/Weather API (decoupled from 3D MatchdayAtmosphere) ----
 	FString GetFormattedDateString() const;
@@ -166,12 +171,21 @@ public:
 	FYFChemistryPreview PreviewChemistry() const;
 #if WITH_EDITOR
 	void ReviewChemistry();
+    bool ReviewShirtNumbers();
 #endif
 	int32 GetPendingAlertsCount() const;
 	TArray<FVector2D> GetFormationAnchorNormPositions(EFormationPreset Preset) const;
 
 	void PostLedger(const FString& Category, int64 DeltaEur);
 	void EnsureSquadIntegrity();
+	int32 ShirtNumber(int32 OwnedIndex) const;
+	bool ChangeShirtNumber(int32 OwnedIndex, int32 Wanted, int32 ExpectedOwner = INDEX_NONE);
+    bool SetBenchRegistration(int32 OwnedIndex, bool Add);
+private:
+    bool bPreserveBenchVacancies = false;
+	TArray<int32> ShirtNumbers;
+	void RefreshShirtNumbers();
+public:
 	void AutoPickBestLineup();
 	bool SwapStartingPlayer(int32 StartingSlotIdx, int32 OwnedPlayerIdx);
 	void SetFormation(EFormationPreset NewPreset);
@@ -221,7 +235,8 @@ public:
 	TArray<FFootballPlayerCard> GetStartingXICards() const;
 	TArray<FFootballPlayerCard> BuildOpponentXICards(int32 OpponentClubId) const;
 	FMatchSettlementReport RunQuickSimMatch();
-	void ApplyMatchSettlement(const FMatchSettlementReport& Report, const FYFChemistryPreview& Kickoff);
+	void ApplyMatchSettlement(const FMatchSettlementReport& Report, const FYFChemistryPreview& Kickoff,
+        const TMap<int32, FYFLiveContribution>* LiveLoad = nullptr);
 
 	// On-Demand Card, Banner, Squad, Hub & Remote Media Texture Cache
 	UTexture2D* GetOrLoadCardTexture(const FString& CardFile);

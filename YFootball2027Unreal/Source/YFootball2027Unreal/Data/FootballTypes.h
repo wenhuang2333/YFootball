@@ -284,6 +284,12 @@ struct FLedgerEntry
 	UPROPERTY(EditAnywhere, BlueprintReadWrite) int64 BalanceAfter = 0;
 };
 
+struct FYFLiveContribution
+{
+    float Energy = 0.f;
+    int32 Minutes = 0, Goals = 0, Assists = 0;
+};
+
 USTRUCT(BlueprintType)
 struct FMatchSettlementReport
 {
@@ -299,6 +305,17 @@ struct FMatchSettlementReport
 	UPROPERTY(EditAnywhere, BlueprintReadWrite) int64 MatchRevenueEur = 0;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite) bool bWasQuickSim = false;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite) TArray<FString> GoalScorerLog;
+    UPROPERTY(BlueprintReadOnly) FString MatchId;
+    UPROPERTY(BlueprintReadOnly) bool bEventMatch = false;
+    UPROPERTY(BlueprintReadOnly) int32 HomeShootout = -1;
+    UPROPERTY(BlueprintReadOnly) int32 AwayShootout = -1;
+
+    int32 Outcome() const
+    {
+        if (HomeGoals != AwayGoals) return HomeGoals > AwayGoals ? 1 : -1;
+        if (HomeShootout < 0 || AwayShootout < 0 || HomeShootout == AwayShootout) return 0;
+        return HomeShootout > AwayShootout ? 1 : -1;
+    }
 };
 
 UENUM(BlueprintType)

@@ -334,6 +334,31 @@ void releaseAndRead()
             CHECK(w.AI.Control.Kind==EBallSituation::KeeperHands);
             CHECK(w.AI.Orders[k+2].Target.X*dir*sign>=-41 && w.AI.Orders[k+3].Target.X*dir*sign>=-41);
             CHECK(w.AI.Team[1-team].Presser==j+9 && (w.AI.Orders[j+9].Target-g.Pos).Len2D()>4.f);
+#if __has_include("SimCore/KeeperHandTrack.h")
+            // Play the same catch twice. A throw keeps possession through
+            // the backswing, while a kick needs a drop and a foot wind-up.
+            auto throwPlay=w;
+            auto& thrower=throwPlay.Players[k];
+            const auto& hand=thrower.Distribution;
+            bool prepared=false, secure=true;
+            for(int step=0;step<130 && !hand.Released;++step){
+                throwPlay.Step(SimFixedDt,{});
+                if(hand.Released)break;
+                prepared |= hand.Holding() && hand.Frame==hand.Marker()-1;
+                const auto& control=throwPlay.AI.Control;
+                secure &= throwPlay.Ball.OwnerIdx==k && thrower.HoldTime>0 &&
+                    control.Kind==EBallSituation::KeeperHands && control.Stable && !control.Contested &&
+                    !throwPlay.ActivePass.bActive && throwPlay.TeamStats[team].PassesAttempted==0;
+            }
+            CHECK(prepared && secure && hand.Contact() && thrower.WindTicks==0);
+            CHECK(thrower.HoldTime==0 && throwPlay.AI.Control.Kind!=EBallSituation::KeeperHands &&
+                throwPlay.AI.Control.Holder<0 && throwPlay.Ball.OwnerIdx<0 && throwPlay.Ball.LastTouchPlayerIdx==k);
+            CHECK((hand.Receiver==k+2 || hand.Receiver==k+3) && throwPlay.AI.Team[team].Receiver==hand.Receiver);
+            CHECK(throwPlay.ActivePass.bActive && throwPlay.Ball.Vel.X*dir*sign>4.f &&
+                throwPlay.TeamStats[team].PassesAttempted==1);
+            // The original kick scenario starts from a declined hand outlet.
+            g.Distribution.Declined=true;
+#endif
             bool guarded=true, dropped=false, delivered=false;
             for(int step=0;step<130;++step){
                 w.Step(SimFixedDt,{});
@@ -854,7 +879,7 @@ void lineControl()
     // Seed 3999232, 57.575': a recovering defender reaches the ball with only
     // 12 mm of it on the line. The final touch decides the restart, not a change
     // of possession. Mirror both teams and ends, then turn the ball back in.
-    for(int dir:{1,-1})for(int team:{0,1})for(int line:{0,1,2}){
+    for(int dir:{1,-1})for(int team:{0,1})for(int line:{0,1,2})for(float settle:{.062f,0.f}){
         auto w=full();
         w.HomeAttackDir=dir;
         const int index=team*11+4;
@@ -871,7 +896,7 @@ void lineControl()
         p.Pos=b.Pos-out*.77f;
         p.Pos.Z=0;
         p.Vel=out*3.54f;
-        p.SettleTime=.062f;
+        p.SettleTime=settle;
         w.AI.Possession=1-team;
         auto rescued=w;
         const auto before=b.Pos;
@@ -997,6 +1022,334 @@ void exposedTouch()
     }
 }
 
+void nearReception()
+{
+    for (float dir : {-1.f, 1.f}) {
+        FSimPlayer p{};
+        p.Profile.Interception=p.Profile.DefEngagement=60;
+        p.Pos={dir*1.8f,0,0};
+        FSimBall ball{};
+        ball.Vel={dir*12.f,0,0};
+        auto meets=[&](float limit=.24f){return Tactics::CanMeetLowPass(p,ball,0,0,limit);};
+        CHECK(meets());
+        CHECK(!meets(.06f));
+        CHECK(ball.Pos.X==0 && ball.Vel.X==dir*12.f);
+        p.TouchCooldown=.25f;
+        CHECK(!meets());
+        p.TouchCooldown=0;
+        p.Pos.Y=.85f;
+        CHECK(!meets());
+        p.Pos.Y=0;
+        p.Pos.X=-dir*.5f;
+        CHECK(!meets());
+        p.Pos.X=dir*1.8f;
+        ball.FreeKickGraceTimer=.25f;
+        CHECK(!meets());
+        ball.FreeKickGraceTimer=0;
+        ball.Pos.Z=2;
+        CHECK(!meets());
+        ball.Pos.Z=BallRadius;
+        ball.Vel.X=dir*22.f;
+        CHECK(!meets());
+        ball.Vel.X=dir*12.f;
+        p.Profile.bIsGK=true;
+        CHECK(!meets());
+    }
+}
+
+void coach53()
+{
+    using M = ECoachMove;
+    using E = FCoachEvent;
+    for (int t : {0, 1}) for (int sign : {-1, 1})
+    {
+        auto w = full();
+        w.HomeAttackDir = sign;
+        auto& c = w.Coaches[t];
+        c.LastSub = 18;
+        FCoachSequence attempt;
+        attempt.Team = t;
+        attempt.Advanced = true;
+        w.MatchMinutes = 26;
+        (t ? w.AwayGoals : w.HomeGoals) = 2;
+        for (int j=0;j<3;++j) w.ReviewSequence(t, attempt);
+        CHECK(c.Move == M::Base);
+        (t ? w.AwayGoals : w.HomeGoals) = 0;
+        w.ReviewSequence(t, attempt);
+        CHECK(c.Move == M::Create);
+        w.Config.Tactics[t].Style = EPlayStyle::LongBall;
+        w.Ball.Pos.X = 24.f * (t ? -sign : sign);
+        auto plan = [&] {
+            FTeamPlan p;
+            w.ApplyCoach(t,p);
+            return p;
+        };
+        for (int i=11*t+1;i<11*t+11;++i) {
+            auto& a=w.Players[i].Profile;
+            a.Crossing=91; a.Heading=a.Jumping=94;
+        }
+        w.AI.Possession=1-t;
+        CHECK(plan().Width == 1.f && plan().Tempo == .5f);
+        w.AI.Possession=t;
+        CHECK(plan().Wide == 1.f);
+        for (int i=11*t+1;i<11*t+11;++i) w.Players[i].Profile.Crossing=37;
+        CHECK(plan().Wide == 0.f);
+        c.Alternative=true;
+        CHECK(plan().Wide == 0.f);
+        FCoachSequence threat;
+        threat.Team=1-t; threat.Chance=true;
+        w.ReviewSequence(t,threat);
+        CHECK(c.Move==M::Create);
+        threat.Box=true;
+        w.ReviewSequence(t,threat);
+        CHECK(c.Move==M::Base && c.LastSub==18 && w.CoachHistory.back().Result==E::Safety);
+        c={};
+        FCoachSequence press;
+        press.Team=t; press.PressSide=sign; press.Lost=true;
+        for (int j=0;j<3;++j) w.ReviewSequence(t,press);
+        CHECK(c.Trials==1 && !c.Alternative);
+        w.MatchMinutes+=9;
+        threat={}; threat.Team=1-t;
+        w.ReviewSequence(t,threat);
+        CHECK(c.Alternative && c.Trials==0 && w.CoachHistory.back().Result==E::Revise);
+        press.Escaped=true;
+        w.MatchMinutes+=10;
+        w.ReviewSequence(t,press);
+        CHECK(c.Trials==1 && c.Move==M::Escape);
+        w.MatchMinutes+=10;
+        w.ReviewSequence(t,threat);
+        CHECK(c.Move==M::Base && w.CoachHistory.back().Result==E::Expired);
+        // A deep loss can add exactly one recovery run without cancelling
+        // pressure, cover or marking. Mirror the same geometry four ways.
+        auto back = isolated(sign);
+        const int side = t ? -1 : 1;
+        const int first = 11*t + 1;
+        const int carrier = 11*(1-t) + 9;
+        place(back,carrier,-34*side,12*side);
+        for (int i=0;i<4;++i) place(back,first+i,(-31+i)*side,(12-3*i)*side);
+        back.Ball.Pos=back.Players[carrier].Pos;
+        back.Ball.OwnerIdx=carrier;
+        back.AI.Possession=1-t;
+        back.AI.Transition=3;
+        auto& line=back.AI.Team[t];
+        line.Phase=ETeamPhase::Recover;
+        auto guards = [&] {
+            back.AssignShape(t);
+            int n=0;
+            for (int i=first;i<first+4;++i) {
+                const auto& o=back.AI.Orders[i];
+                if (o.Job==ETask::Guard && o.Target.X*sign*side < -36 && std::abs(o.Target.Y)<6) ++n;
+            }
+            return n;
+        };
+        CHECK(guards()==0);
+        back.Coaches[t].HasControlRead=true;
+        CHECK(guards()==1);
+        CHECK(line.Presser>=first && line.Cover>=first && line.Presser!=line.Cover);
+        CHECK(line.Presser>=0 && line.Cover>=0 && back.AI.Orders[line.Presser].Job==ETask::Press &&
+              back.AI.Orders[line.Cover].Job==ETask::Cover);
+        place(back,first+3,-41*side,2*side);
+        CHECK(guards()==0);
+        place(back,first+3,-28*side,3*side);
+        back.AI.Transition=0;
+        CHECK(guards()==0);
+        back.AI.Transition=3;
+        line.Phase=ETeamPhase::Contest;
+        CHECK(guards()==0);
+        // Keep the inside recovery route on a wide cutback. The
+        // unassigned player is already central, but still ahead of the ball.
+        line.Phase=ETeamPhase::Recover;
+        back.Ball.Pos=place(back,carrier,-34*side,21*side).Pos;
+        for (int i=0;i<4;++i) place(back,first+i,(-31+i)*side,(8-i)*side);
+        CHECK(guards()==0);
+        for (int i=0;i<4;++i) place(back,first+i,(-31+i)*side,(21-i)*side);
+        CHECK(guards()==1);
+    }
+}
+
+void coach52()
+{
+    using M=ECoachMove;
+    using E=FCoachEvent;
+    for (int t:{0,1}) for(int sign:{-1,1}) {
+        auto w=full();
+        w.HomeAttackDir=sign;
+        const int side=t ? -1 : 1;
+        auto &c=w.Coaches[t];
+        FCoachSequence s;
+        s.Team=t; s.Lost=true; s.PressSide=side;
+        w.ReviewSequence(t,s);
+        CHECK(c.Move==M::Base);
+        w.ReviewSequence(t,s);
+        CHECK(c.Move==M::Escape && c.Side==side);
+        s.Escaped=true;
+        w.ReviewSequence(t,s);
+        CHECK(c.Move==M::Escape);
+        w.ReviewSequence(t,s);
+        CHECK(c.Move==M::Base && w.CoachHistory.back().Result==E::Improved);
+        s={}; s.Team=1-t; s.Wing=-side;
+        for(int j=0;j<4;++j) w.ReviewSequence(t,s);
+        CHECK(c.Move==M::Shield && c.Side==side);
+        for(int j=0;j<4;++j) w.ReviewSequence(t,s);
+        CHECK(c.Move==M::Shield && c.Alternative && w.CoachHistory.back().Result==E::Revise);
+        for(int j=0;j<4;++j) w.ReviewSequence(t,s);
+        CHECK(c.Move==M::Base && w.CoachHistory.back().Result==E::Restore);
+        c={}; s={}; s.Team=t; s.Advanced=true; s.Chance=true;
+        for(int j=0;j<3;++j) w.ReviewSequence(t,s);
+        CHECK(c.Move==M::Base);
+        c={}; s.Chance=false;
+        for(int j=0;j<3;++j) w.ReviewSequence(t,s);
+        CHECK(c.Move==M::Create);
+        w.MatchMinutes=20;
+        w.ReviewSequence(t,s);
+        CHECK(c.Move==M::Base && w.CoachHistory.back().Result==E::Expired);
+        w.MatchMinutes=84;
+        auto score=[&](int margin){
+            w.HomeGoals=3+(t?-margin:margin); w.AwayGoals=3;
+            w.AI.ShapeIn=0;
+            w.PlanTeams(0);
+            return w.AI.Team[t];
+        };
+        // No extra management instruction during a mid-contest handover.
+        c.HasControlRead=false;
+        auto waiting=score(3);
+        CHECK(waiting.Press==score(1).Press);
+        w.AI.Control.Stable=true;
+        w.AI.Control.Holder=t*11+4;
+        w.ObserveCoach();
+        CHECK(!c.HasControlRead);
+        w.ObserveCoach();
+        CHECK(c.HasControlRead);
+        auto small=score(1),large=score(3),chase=score(-3),behind=score(-1);
+        CHECK(large.Press<small.Press && large.Risk<small.Risk && large.Tempo<small.Tempo);
+        CHECK(chase.Risk>behind.Risk && chase.Tempo>behind.Tempo);
+        CHECK(w.Coaches[1-t].Move==M::Base);
+    }
+    for(int t:{0,1}){
+        auto w=full();
+        w.Config.bEnableAwaySubs=true;
+        auto& out=w.Players[11*t+4];
+        out.Stamina=35;
+        w.MatchMinutes=68;
+        auto fresh=out.Profile;
+        fresh.Id=92001;
+        fresh.InitialStamina=96;
+        auto tired=fresh; tired.Id=92002; tired.OVR=99; tired.InitialStamina=37;
+        auto keeper=fresh; keeper.Id=92003; keeper.bIsGK=true;
+        auto add=[&](FSimPlayerProfile p){w.Reserves[t].push_back({4,p.Id,p.Pos,p});};
+        add(keeper);add(tired);add(out.Profile);
+        CHECK(w.RecommendSub(t)==-1);
+        add(fresh);
+        CHECK(w.RecommendSub(t)==3);
+        out.bSentOff=true;
+        CHECK(w.RecommendSub(t)==-1);
+        out.bSentOff=false;
+        if(!t){
+            w.SetHumanControl(true);
+            CHECK(!w.CoachActive(0) && w.CoachActive(1));
+            CHECK(w.CoachStoppage()==0);
+            w.SetHumanControl(false);
+        }
+        std::string err;
+        CHECK(w.QueueTeamSubstitution(t,4,fresh,88,0,err));
+        CHECK(w.RecommendSub(t)==-1);
+        CHECK(w.CancelTeamSubstitution(t,4));
+        CHECK(w.CoachStoppage()==0);
+        w.MatchMinutes+=8;
+        const int old=out.StatIdx;
+        CHECK(w.CoachStoppage()==1 && out.Profile.Id==fresh.Id && out.Stamina==96);
+        CHECK(w.CompletedSubEvents.size()==1 && w.CompletedSubEvents[0].Team==t);
+        CHECK(!w.PlayerStats[old].bOnPitch && w.PlayerStats[out.StatIdx].SubInMinute==76);
+        CHECK(w.HomeSubsUsed==1-t && w.TeamSubsUsed[1]==t);
+        CHECK(w.CoachStoppage()==0);
+        w.MatchMinutes=89;
+        CHECK(w.RecommendSub(t)==-1);
+    }
+}
+
+void buildoutProfiles()
+{
+    using namespace Tactics;
+    FSimPlayer p{};
+    p.Stamina=100;
+    p.Profile.ProficiencyMul=1;
+    auto skill=[&](float rating){
+        p.Profile.ShortPass=p.Profile.Vision=p.Profile.BallControl=rating;
+        return BuildSkill(p);
+    };
+    const float low=skill(55), normal=skill(70), high=skill(93), elite=skill(100), top=skill(110);
+    CHECK(low<normal && normal<high && high<elite && elite<top && top<=1.f);
+    p.Stamina=20;
+    CHECK(BuildSkill(p)<top);
+    p.Stamina=100;
+    p.Profile.ProficiencyMul=.75f;
+    CHECK(BuildSkill(p)<top);
+    auto fit=[](EPlayStyle style,float gain,float range,float width){
+        return ExitFit(style,gain,range,width);
+    };
+    CHECK(fit(EPlayStyle::Possession,4,9,9)>fit(EPlayStyle::Possession,4,23,9));
+    CHECK(fit(EPlayStyle::LongBall,18,20,9)>fit(EPlayStyle::LongBall,4,9,9));
+    CHECK(fit(EPlayStyle::QuickCounter,10,15,9)>fit(EPlayStyle::QuickCounter,2,15,9));
+    CHECK(fit(EPlayStyle::WingPlay,6,12,23)>fit(EPlayStyle::WingPlay,6,12,5));
+    CHECK(fit(EPlayStyle::Balanced,6,12,19)==.5f);
+    for (float talent : {low,normal,elite}) for(float match : {0.f,1.f}) {
+        CHECK(GroundExit(9,12,18,.96f,5,.3f,.08f,.91f,talent,match));
+        CHECK(!GroundExit(9,12,18,.96f,5,.3f,1,.91f,talent,match));
+        CHECK(!GroundExit(-3,12,6,.96f,5,.3f,.08f,.91f,talent,match));
+        CHECK(!GroundExit(9,12,18,.96f,1,.3f,.08f,.91f,talent,match));
+        CHECK(!GroundExit(9,12,18,.96f,5,-.5f,.08f,.91f,talent,match));
+        CHECK(!GroundExit(9,12,18,.2f,5,.3f,.08f,.91f,talent,match));
+    }
+    CHECK(!GroundExit(9,22,18,.96f,5,.3f,.08f,.91f,low,0));
+    CHECK(GroundExit(9,22,18,.96f,5,.3f,.08f,.91f,elite,0));
+    CHECK(!GroundExit(9,22,18,.96f,5,.3f,.08f,.91f,normal,0));
+    CHECK(GroundExit(9,22,18,.96f,5,.3f,.08f,.91f,normal,1));
+}
+
+void pressedBuildout()
+{
+    for (int dir : {-1,1}) for (int team : {0,1}) {
+        auto w=isolated(dir);
+        const int a=team*11,b=11-a;
+        const float sign=team?-1.f:1.f;
+        place(w,a+3,-39*sign,12*sign);
+        place(w,a+5,-34*sign,4*sign);
+        place(w,a+7,-25*sign,8*sign);
+        auto& marker=place(w,b+9,-37.7f*sign,12*sign);
+        own(w,a+3);
+        const float attack=dir*sign;
+        Vec3 ahead(-26*attack,12*attack,0),side(-39*attack,2*attack,0);
+        CHECK(Tactics::LaunchBlock(w,team,ahead,.17f)>.8f);
+        CHECK(Tactics::LaunchBlock(w,team,side,.17f)<.1f);
+        marker.StunTimer=.5f;
+        CHECK(Tactics::LaunchBlock(w,team,ahead,.17f)==0);
+        marker.StunTimer=0;
+        marker.bSentOff=true;
+        CHECK(Tactics::LaunchBlock(w,team,ahead,.17f)==0);
+        marker.bSentOff=false;
+        w.AI.Team[team].Line=35;
+        FBallChoice c{EChoice::Pass,a+5,w.Players[a+5].Pos};
+        int outlet=-1;
+        CHECK(Tactics::Continuation(w,w.Players[a+3],c,attack,&outlet)>0 && outlet==a+7);
+        place(w,b+8,-25*sign,8*sign);
+        outlet=-1;
+        CHECK(Tactics::Continuation(w,w.Players[a+3],c,attack,&outlet)==0 && outlet==-1);
+        // Change sides on the flank. The second defender shades the middle.
+        place(w,b+9,-35*sign,19*sign);
+        place(w,a+3,-33*sign,18*sign);
+        w.AI.Possession=team;
+        own(w,b+9);
+        auto& plan=w.AI.Team[team];
+        CHECK(w.AI.Possession==1-team && w.AI.Transition>0);
+        CHECK(plan.Cover>=0 && plan.Presser>=0 && plan.Cover!=plan.Presser);
+        if(plan.Cover>=0){
+            auto& order=w.AI.Orders[plan.Cover];
+            CHECK(order.Job==ETask::Cover && std::abs(order.Target.Y)<=6.01f);
+            CHECK(order.Target.X*attack<-35.f);
+        }
+    }
+}
+
 void deterministic()
 {
     auto a=full(),b=a,c=a;
@@ -1019,7 +1372,7 @@ int main(int argc,char** argv)
 {
     if(argc!=2)return 2;
     teams=load(argv[1]);
-    corridor();box();finish();reading();offside();deflections();human();goalkeeper();handOver();releaseAndRead();breakLines();transition();formation();timing();restarts();scanning();possession();highBall();shooting();secondChance();headingDecision();simultaneous();oncomingPress();lineControl();continuity();exposedTouch();deterministic();
+    corridor();box();finish();reading();offside();deflections();human();goalkeeper();handOver();releaseAndRead();breakLines();transition();formation();timing();restarts();scanning();possession();highBall();shooting();secondChance();headingDecision();simultaneous();oncomingPress();lineControl();continuity();exposedTouch();nearReception();coach52();coach53();buildoutProfiles();pressedBuildout();deterministic();
     printf("%d checks, %d failed\n",checks,failed);
     return failed?1:0;
 }

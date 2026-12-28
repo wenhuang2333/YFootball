@@ -83,7 +83,20 @@ elif [ "$mode" = flow ];then
     cp -R "$src/SimCore" "$build/before/"
     # Isolate only the assignment rules. Leave the clock and the new
     # acceleration, ball physics and striking model equal in both versions.
-    cp model/studio/reports/match_ai44/continuity/before/SimCore/TeamShape.inl "$build/before/SimCore/"
+    # The entire historical file predates reception, clock and restart
+    # support. Substitute AssignShape only, keeping today's helpers and API.
+    python3 - "$build/before/SimCore/TeamShape.inl" <<'PY'
+from pathlib import Path
+import sys
+file = Path(sys.argv[1])
+current = file.read_text()
+old = Path('model/studio/reports/match_ai44/continuity/before/SimCore/TeamShape.inl').read_text()
+begin = 'void FSimMatchWorld::AssignShape('
+end = 'void FSimMatchWorld::MoveToTask('
+for text in (current, old):
+    assert text.count(begin) == 1 and text.count(end) == 1 and text.index(begin) < text.index(end)
+file.write_text(current[:current.index(begin)] + old[old.index(begin):old.index(end)] + current[current.index(end):])
+PY
     for version in before after;do
         base=$src
         if [ "$version" = before ];then base="$build/before";fi

@@ -1,0 +1,42 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>地面争抢 · 逐人复盘</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f4;color:#172e33;font:15px/1.6 system-ui;font-variant-numeric:tabular-nums}
+main{margin:auto;max-width:1100px;padding:28px 4%}h1{font-size:clamp(24px,4vw,36px);margin:6px 0}h2{font-size:20px}
+small,label,p{color:#456169}header{border-top:4px solid #147361;padding-top:18px}nav,section{display:flex;gap:12px;flex-wrap:wrap;align-items:center}
+nav{margin:24px 0}select,button,input{background:white;font:inherit;color:inherit;padding:7px;border:1px solid #bbcaca;border-radius:7px;max-width:100%}
+button{cursor:pointer}button:hover{background:#def2ed}section>div{flex:1;min-width:115px;padding:12px;background:white;border-radius:9px}
+strong{display:block;font-size:21px}article{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(280px,100%),1fr));gap:14px}
+figure{background:white;border-radius:10px;margin:0;padding:16px}svg{display:block;width:100%}b{color:#007463}i{font-style:normal;color:#a75023}
+</style><main><header><small>YFootball2027　 /　纯逻辑模拟　 /　60 Hz</small>
+<h1>地面争抢后的半秒</h1>
+<p>同一起点、同一批球员。选择一个回合，对照球员沿原来跑动方向的速度。负值代表开始往回跑。每个回合的人员名单固定为旧版临时改派后又恢复任务的球员。</p></header>
+<nav><select id="filter" aria-label="筛选回合"><option>全部回合</option><option>减少减速人数</option><option>新增反向跑动</option><option>消除反向跑动</option><option>新增易主</option><option>避免易主</option><option>出现射门</option></select>
+<select id="event" aria-label="回合"></select><button id="prev">上一例</button><button id="next">下一例</button><small id="count"></small></nav>
+<h2 id="title"></h2><section id="summary"></section>
+<p><i>┅ 旧版</i>　<b>━━ 合并版</b>　·　速度单位为米/秒，竖虚线标记旧版控稳时刻，横线为零速度。球员编号为模拟数组下标。</p>
+<article id="charts"></article>
+<p>信号前速度至少为 2 米/秒才纳入动作计数。反向目标指新目标落在原跑向后方超过 1 米。减速指控稳前沿原方向的速度下降超过 1 米/秒，反向跑动指半秒内低于 −1 米/秒。动作指标按人统计，未判定转身是否合理。易主与射门观察两秒，遇死球即截断。</p></main>
+<script>
+const data=/*EVENTS*/;
+const $=id=>document.getElementById(id),pick=$('event');
+let group;
+function select(){
+ group=data.filter(([k,s,t,m,a,b])=>[true,a[2]>b[2],a[3]<b[3],a[3]>b[3],a[4]<b[4],a[4]>b[4],a[6]+a[7]+b[6]+b[7]>0][$('filter').selectedIndex]);
+ pick.replaceChildren(...group.map(([k,s],i)=>new Option(k+' · 第 '+s+' 步',i))); show();
+}
+function show(){
+ const idx=pick.selectedIndex,[key,step,delay,paths,a,b]=group[idx];
+ $('count').textContent=(idx+1)+' / '+group.length;
+ $('title').textContent='种子 '+key+'　·　控稳用时 '+Math.round(delay/60*1000)+' 毫秒';
+ $('summary').innerHTML=['任务恢复','反向目标','明显减速','反向跑动','易主','死球','主队射门','客队射门'].map((l,i)=>'<div><small>'+l+'</small><strong><i>'+a[i]+'</i> → <b>'+b[i]+'</b></strong></div>').join('');
+ $('charts').innerHTML=Object.entries(paths).map(([id,[old,now]])=>{
+ const X=i=>29+i*8.6,Y=v=>108-v*10;
+ const line=(arr,c,d)=>'<polyline fill="none" stroke="'+c+'" stroke-width="2.6" stroke-dasharray="'+d+'" points="'+arr.map((v,i)=>X(i)+','+Y(v)).join(' ')+'"/>';
+ return '<figure><b>'+(id<11?'主队':'客队')+'　'+id+'</b>　<small>最低速度 '+Math.min(...old).toFixed(2)+' → '+Math.min(...now).toFixed(2)+'</small><svg viewBox="0 0 310 190"><g stroke="#b5c8c5"><path d="M28 108H298"/><path stroke-dasharray="3 4" d="M'+X(delay+1)+' 4V163"/></g><g fill="#547177" font-size="11"><text x="8" y="32">8</text><text x="8" y="112">0</text><text x="3" y="152">−4</text><text x="29" y="184">信号</text><text x="259" y="184">0.5 秒</text></g>'+line(now,'#007463','none')+line(old,'#bf6632','5 4')+'</svg></figure>'
+ }).join('');
+}
+$('filter').onchange=select;pick.onchange=show;
+for(const [id,d] of [['prev',-1],['next',1]])$(id).onclick=()=>{pick.selectedIndex=(pick.selectedIndex+d+group.length)%group.length;show()};
+select();
+</script></html>

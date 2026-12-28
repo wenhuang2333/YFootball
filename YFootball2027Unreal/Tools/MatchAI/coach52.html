@@ -1,0 +1,55 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>教练席 · 临场调整复盘</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f4f4ef;color:#183331;font:15px/1.65 -apple-system,system-ui;font-variant-numeric:tabular-nums}
+main{width:min(1060px,94vw);margin:auto;padding:28px 0}header{background:#103e3d;color:#fff;padding:24px 30px;border-radius:14px}
+h1,h2,p{margin:5px 0}h1{font-size:clamp(26px,4vw,37px)}h2{font-size:19px}header small{letter-spacing:.13em;color:#bfe2d9}header p{color:#cbe4db}
+nav{display:flex;flex-wrap:wrap;align-items:center;gap:9px;margin:18px 0}
+select,button{max-width:100%;border:1px solid #acbfba;border-radius:8px;background:white;font:inherit;color:inherit;padding:7px 11px}button{cursor:pointer}button:hover{background:#d3eee1}
+section{background:white;padding:21px;border-radius:12px;margin:14px 0}#metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(143px,1fr));gap:8px}
+#metrics div{padding:12px 16px;background:#dfece5;border-radius:10px}strong{display:block;font-size:21px}
+table{border-collapse:collapse;width:100%}th,td{text-align:right;border-bottom:1px solid #e2eae6;padding:9px}th:first-child,td:first-child{text-align:left}
+li{padding:5px 0}ol{padding-left:23px}small,aside{color:#546b67}b{color:#16745a}.loss{color:#a2442c}#size{margin-left:auto}#notes{padding:0 8px}
+@media(max-width:600px){main{padding:12px 0}section,header{padding:15px}td,th{padding:7px 3px;font-size:13px}select,button{font-size:14px}#metrics{grid-template-columns:1fr 1fr}}
+</style>
+<main>
+<header><small>YFOOTBALL2027　 /　 MATCH AI 04</small><h1>教练席 · 临场调整复盘</h1><p>从教练发出指令后的同一时刻出发，比较撤回与继续执行两种选择。</p></header>
+<nav><select aria-label="比赛组" id="group"><option>108 场主组</option><option>24 场交换组</option></select><select aria-label="调整类型" id="kind"><option>全部调整</option><option>受压接应</option><option>边路保护</option><option>禁区接应</option></select><select aria-label="战术" id="style"><option>全部战术</option><option>控球</option><option>长传</option><option>快速反击</option><option>边路</option></select><select aria-label="阵型" id="board"><option value="">全部阵型</option></select><select aria-label="后果" id="filter"><option>全部后果</option><option>被射门减少</option><option>被射门增加</option><option>禁区控稳增加</option><option>禁区控稳减少</option><option>启用过备选</option><option>观察到期</option><option>保护性撤回</option><option>对手 xG 上升</option></select><span id="size"></span></nav>
+<div id="metrics"></div>
+<nav><select aria-label="调整回合" id="pick"></select><button id="prev">上一例</button><button id="next">下一例</button></nav>
+<div id="case"></div>
+<aside id="notes">上方为筛选后所有窗口的合计，左为撤回，右为继续。观察到比赛钟再走 19 分钟或终场。相邻窗口可以重叠。xG 为该窗口内射门的预期进球之和。保护性撤回单独记录，不能算作改善。撤回只暂停本队专项调整，保留比分管理与对手决策。继续组允许教练自行复查、更换方案或恢复原计划。<br>教练判断采用最近回合的失败占比，外部回放另看真实比赛后果。观察结束时尚未复查的调整不计为有效。分钟采用比赛钟小数，交换组反向比赛键为种子加 1。</aside>
+</main>
+<script>
+const data=/*DATA*/;
+const el=id=>document.getElementById(id),pick=el('pick'),at=id=>el(id).selectedIndex;
+const moves=['','受压接应','边路保护','禁区接应'],styles=['控球','长传','快速反击','边路'];
+const labels={pressed:'后场受压',loss:'未脱压即易主',sameLoss:'同侧受压易主',wing:'对手同侧深入',attacks:'推进至前场',box:'禁区控稳',shots:'射门',against:'被射门',xg:'本队 xG',xga:'对手 xG'};
+for(const n of [...new Set(data.map(r=>r[2].formation))].sort())
+ el('board').add(new Option(String(n).split('').join('-'),n));
+let rows=[];
+function update(){
+ rows=data.filter(([g,ev,a,b])=>(g==='hold')===!!at('group')&&(!at('kind')||at('kind')===a.move)&&(!at('style')||at('style')===a.style+1)&&(!at('board')||a.formation===+el('board').value)&&[true,b.against<a.against,b.against>a.against,b.box>a.box,b.box<a.box,ev.some(e=>e.result===2),ev.some(e=>e.result===4),ev.some(e=>e.result===6),b.xga>a.xga][at('filter')]);
+ el('size').textContent=rows.length+' 次调整';
+ const sum=(col,key)=>rows.reduce((v,r)=>v+r[col][key],0).toFixed(key.startsWith('xg')?2:0);
+ el('metrics').innerHTML=['loss','wing','box','shots','against','xg','xga'].map(k=>'<div>'+labels[k]+'<strong>'+sum(2,k)+' → '+sum(3,k)+'</strong></div>').join('');
+ pick.replaceChildren(...rows.map(([,ev,a],i)=>new Option(a.key+' · '+a.start+'′ · '+moves[a.move],i)));
+ el('prev').disabled=el('next').disabled=!rows.length; draw()
+}
+function draw(){
+ if(!rows.length){el('case').textContent='没有符合条件的回合';return}
+ const [,ev,a,b]=rows[pick.selectedIndex],side=a.side>0?'左侧':a.side<0?'右侧':'';
+ const reason=['','受压后未推进至安全区域即易主','被对手从该侧深入','进入前场但未进禁区且未形成足够威胁'][a.move];
+ const steps=ev.map(e=>'<li>'+e.minute+'′　'+['启动','失败占比下降，恢复原计划','未改善，启用备选','备选未改善，撤回','样本不足，恢复原计划','','对手创造高质量机会或比分需要保护，撤回'][e.result]+' · '+(e.result?(e.trials?e.failures+'/'+e.trials:'暂无同类回合')+'，调整前 ':'')+e.beforeOrOut+'/'+e.samplesOrIn+'</li>');
+ if([0,2].includes(ev.at(-1).result)) steps.push('<li>终场前未完成下一轮复查</li>');
+ const table=Object.keys(labels).filter(k=>!['wing','sameLoss'].includes(k)||k==='wing'&&a.move===2||k==='sameLoss'&&a.move===1).map(k=>{
+ const change=+(b[k]-a[k]).toFixed(3),dir=['against','xga','loss','sameLoss','wing'].includes(k)?-1:['box','shots','xg'].includes(k)?1:0;
+ return '<tr><td>'+labels[k]+'</td><td>'+a[k]+'</td><td>'+b[k]+'</td><td class="'+(change*dir<0?'loss':'')+'">'+(change>0?'+':'')+change+'</td></tr>'
+ }).join('');
+ el('case').innerHTML='<section><small>比赛键 '+a.key+' · 第 '+a.tick+' 步 · '+(a.team?'客队':'主队')+' · '+styles[a.style]+' · '+a.formation+'</small><h2>'+side+moves[a.move]+'</h2><p>观察指标为'+reason+'。分数表示失败回合数与观察数。</p><ol>'+steps.join('')+'</ol></section><section><h2>同起点重放</h2><table><thead><tr><th>比赛后果</th><th>撤回</th><th>继续</th><th>变化</th></tr></thead><tbody>'+table+'</tbody></table></section>';
+}
+for(const k of ['group','kind','style','board','filter'])el(k).onchange=update;
+pick.onchange=draw;
+for(const [k,n] of [['prev',-1],['next',1]])el(k).onclick=()=>{pick.selectedIndex=(pick.selectedIndex+n+rows.length)%rows.length;draw()};
+update();
+</script></html>

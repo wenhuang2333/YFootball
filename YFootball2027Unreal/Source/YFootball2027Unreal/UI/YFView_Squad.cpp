@@ -438,9 +438,12 @@ static TSharedRef<SWidget> MakeMiniFormationPreview(EFormationPreset Preset)
 	return SNew(SBox).WidthOverride(MW).HeightOverride(MH) [ Ov ];
 }
 
+#include "SquadShirts.inl"
+
 static TSharedRef<SWidget> BuildCoachFormationModal(const FYFViewCtx& Ctx)
 {
 	UYFootballGameInstance* GI = Ctx.GI;
+	if (Ctx.State->bShirtPanel) return BuildShirtPanel(Ctx);
 	const auto& Coaches = YFTactics::GetPresetCoaches();
 
 	TSharedRef<SHorizontalBox> CoachRow = SNew(SHorizontalBox);
@@ -540,6 +543,14 @@ static TSharedRef<SWidget> BuildCoachFormationModal(const FYFViewCtx& Ctx)
 						SNew(SHorizontalBox)
 						+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
 						[ SNew(STextBlock).Text(FText::FromString(TEXT("主教练与预设阵型"))).Font(FYFStyle::Font(15, true)).ColorAndOpacity(FYFStyle::Navy()) ]
+						+ SHorizontalBox::Slot().AutoWidth().Padding(0,0,8,0)
+						[ SNew(SYFNeoButton).Label(TEXT("球衣号码")).Variant(EYFButtonVariant::Lime).MinHeight(26.f).FontSize(10)
+						    .OnClicked(FOnClicked::CreateLambda([Ctx] {
+						        Ctx.State->bShirtPanel=true;
+						        Ctx.State->ShirtChoice=0;
+						        Ctx.Refresh();
+						        return FReply::Handled();
+						    })) ]
 						+ SHorizontalBox::Slot().AutoWidth()
 						[ SNew(SYFNeoButton).Label(TEXT("关闭")).MinHeight(26.f).FontSize(10).ShadowOffset(1.5f).OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.State->bShowCoachModal = false; Ctx.Refresh(); return FReply::Handled(); })) ]
 					]
@@ -584,6 +595,30 @@ static TSharedRef<SWidget> BuildPlayerActionModal(const FYFViewCtx& Ctx, bool bP
 
 	if (!bPreMatchMode && St->SquadPopupMode == 0)
 	{
+        if (!GI->StartingXI.Contains(OwnedIdx))
+        {
+            const bool Active=GI->BenchIndices.Contains(OwnedIdx);
+            const bool Full=GI->BenchIndices.Num()>=YFTactics::BenchSlotCount;
+            const int32 Number=GI->ShirtNumber(OwnedIdx);
+            const FString Text=Active ? FString::Printf(TEXT("移入更衣室 · 释放 %d 号"),Number) :
+                Full ? TEXT("替补已满，请先移出一人") : TEXT("加入替补 · 自动分配号码");
+            RightPane->AddSlot().AutoHeight().Padding(0.f,4.f)
+            [
+                SNew(SYFNeoButton).Label(Text).HasIcon(true).Icon(EYFIcon::Locker)
+                .MinHeight(36.f).FontSize(11).Variant(EYFButtonVariant::Cream).Enabled(Active || !Full)
+                .OnClicked(FOnClicked::CreateLambda([Ctx,OwnedIdx,Active,Number]{
+                    if (Ctx.GI->ShirtNumber(OwnedIdx)==Number && Ctx.GI->SetBenchRegistration(OwnedIdx,!Active))
+                    {
+                        Ctx.Toast(Active ? FString::Printf(TEXT("已移入更衣室，%d 号可用"),Number) :
+                            FString::Printf(TEXT("已加入替补，分配 %d 号"),Ctx.GI->ShirtNumber(OwnedIdx)));
+                    }
+                    else Ctx.Toast(TEXT("阵容已变动，请重新选择"));
+                    Ctx.State->SquadPopupOwnedIdx=INDEX_NONE;
+                    Ctx.Refresh();
+                    return FReply::Handled();
+                }))
+            ];
+        }
 		// Clean action menu (Detailed Info / Role & Position / Progression)
 		RightPane->AddSlot().AutoHeight().Padding(0.f, 6.f)
 		[
@@ -836,7 +871,7 @@ TSharedRef<SWidget> YFBuildSquadViewEx(const FYFViewCtx& Ctx, bool bPreMatchMode
 		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 4.f, 0.f, 10.f)
 		[
 			SNew(SButton).ButtonStyle(&FCoreStyle::Get().GetWidgetStyle<FButtonStyle>("NoBorder")).ContentPadding(0.f)
-			.OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.State->bShowCoachModal = true; Ctx.Refresh(); return FReply::Handled(); }))
+			.OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.State->bShirtPanel = false; Ctx.State->bShowCoachModal = true; Ctx.Refresh(); return FReply::Handled(); }))
 			[
 				SNew(SYFNeoBox).FillColor(FYFStyle::NavyDeep()).FillAlpha(0.90f).BorderColor(FYFStyle::Lime()).ShadowColor(FYFStyle::Violet()).ShadowOffset(FVector2D(3.f, 3.f)).ContentPadding(FMargin(6.f)).UseBlur(false)
 				[
@@ -937,7 +972,7 @@ TSharedRef<SWidget> YFBuildSquadViewEx(const FYFViewCtx& Ctx, bool bPreMatchMode
 								[
 									SNew(SHorizontalBox)
 									+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
-									[ SNew(STextBlock).Text(FText::FromString(YFTactics::PosShortCN(P.Pos))).Font(FYFStyle::Font(7, true)).ColorAndOpacity(FYFStyle::Lavender()) ]
+									[ SNew(STextBlock).Text(FText::FromString(bIsBench ? FString::Printf(TEXT("%s  #%d"), *YFTactics::PosShortCN(P.Pos), GI->ShirtNumber(OIdx)) : YFTactics::PosShortCN(P.Pos))).Font(FYFStyle::Font(7, true)).ColorAndOpacity(FYFStyle::Lavender()) ]
 									+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 									[ SNew(STextBlock).Text(FText::FromString(FString::Printf(TEXT("%d"), P.OVR))).Font(FYFStyle::NumFont(11, true)).ColorAndOpacity(P.OVR >= 100 ? FLinearColor::FromSRGBColor(FColor(0x93, 0xc5, 0xfd)) : FYFStyle::Lime()) ]
 								]
@@ -1044,7 +1079,7 @@ TSharedRef<SWidget> YFBuildSquadViewEx(const FYFViewCtx& Ctx, bool bPreMatchMode
 							SNew(SHorizontalBox)
 							+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
 							[
-								SNew(STextBlock).Text(FText::FromString(YFTactics::PosShortCN(SlotCfg.Pos)))
+								SNew(STextBlock).Text(FText::FromString(FString::Printf(TEXT("%s  #%d"), *YFTactics::PosShortCN(SlotCfg.Pos), GI->ShirtNumber(OwnedIdx))))
 								.Font(FYFStyle::Font(7, true))
 								.ColorAndOpacity(St->bSquadEditPositions && s > 0 ? FYFStyle::Navy() : FYFStyle::Lavender())
 							]
@@ -1196,7 +1231,7 @@ TSharedRef<SWidget> YFBuildSquadViewEx(const FYFViewCtx& Ctx, bool bPreMatchMode
 		+ SVerticalBox::Slot().AutoHeight()
 		[
 			SNew(SYFNeoButton).Label(TEXT("更换教练 / 阵型")).HasIcon(true).Icon(EYFIcon::Settings).Variant(EYFButtonVariant::Navy).MinHeight(36.f)
-			.OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.State->bShowCoachModal = true; Ctx.Refresh(); return FReply::Handled(); }))
+			.OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.State->bShirtPanel = false; Ctx.State->bShowCoachModal = true; Ctx.Refresh(); return FReply::Handled(); }))
 		]
 		+ SVerticalBox::Slot().FillHeight(1.f) [ SNew(SSpacer) ];
 

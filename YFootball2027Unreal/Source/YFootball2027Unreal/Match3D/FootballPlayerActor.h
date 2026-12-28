@@ -6,10 +6,10 @@
 #include "PlayerPerformance.h"
 #include "PlayerAppearance.h"
 #include "FootballPlayerActor.generated.h"
-
+struct FPlayerGreetingPose;
 class UStaticMeshComponent;
 class UMaterialInstanceDynamic;
-
+namespace OfficialArt { struct FUniform; }
 UCLASS()
 class YFOOTBALL2027UNREAL_API AFootballPlayerActor : public AActor
 {
@@ -35,13 +35,31 @@ public:
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly) TObjectPtr<UStaticMeshComponent> RightArmComp;
 	UPROPERTY(VisibleAnywhere, BlueprintReadOnly) TObjectPtr<UStaticMeshComponent> SelectionRingComp;
 
-    void ObserveMatch(const YSim::FSimMatchWorld& World,int32 Player,float Dt,const FVector& PreviousDisplay=FVector::ZeroVector)
-    { Performance.Observe(World,Player,Dt,PreviousDisplay); }
+    void ObserveMatch(const YSim::FSimMatchWorld& World,int32 Player,float Dt,const FVector& PreviousDisplay=FVector::ZeroVector,
+                      const FPlayerContactTrack* Contacts=nullptr)
+    { Performance.Observe(World,Player,Dt,PreviousDisplay,Contacts); }
+    void CaptureBody(struct FFootballReplayBody& Body,bool Visible) const;
+    void PresentBody(const struct FFootballReplayBody& A,const struct FFootballReplayBody& B,float Weight,
+                     const FVector* LockedRoot=nullptr);
+    void FitOfficial(int32 Role, FLinearColor Colour);
+    virtual void EndPlay(const EEndPlayReason::Type Reason) override;
+    static bool HasOfficialRig();
+    void SyncOfficial(const YSim::Laws::Official& State, FVector BallAt, float Dt);
     bool AerialImpact() const { return AirVisible && Performance.Air.Marker; }
     UFUNCTION(BlueprintCallable, Category="Match|Presentation")
     bool SetPerformanceProfile(FName ProfileId);
+    void WarmAppearance(const YSim::FSimPlayerProfile& Profile,int32 Slot);
+    // Presentation only. Inseam, reach and girth are normalized art controls.
+    // Optional channels: shoulder, chest, waist, thigh, calf and upper arm, in that order.
+    UFUNCTION(BlueprintCallable,Category="Match|Presentation")
+    bool SetPlayerBodyProfile(float Inseam,float Reach,float GirthBias,float ShoulderBias,const TArray<float>& Frame);
+    FName ShownBodyAction() const { return Performance.Clip ? Performance.Clip->Name : CurrentPresentation(); }
     UFUNCTION(BlueprintCallable, Category="Match|Presentation")
     bool SetPresentationNumber(int32 Number);
+    void Dress(const struct FMatchStrip& Strip,const FString& Label,int32 Number);
+#if WITH_EDITOR
+    class USkeletalMeshComponent* ReviewGarment() const {return Garment.Get();}
+#endif
     UFUNCTION(BlueprintCallable, Category="Match|Presentation")
     bool PlayPresentation(FName Name, bool Mirror=false,float Rate=1.f,float StartSeconds=0.f);
     UFUNCTION(BlueprintCallable, Category="Match|Presentation")
@@ -49,6 +67,14 @@ public:
     // For replays and dedicated performers. This only modifies the skeletal component.
     UFUNCTION(BlueprintCallable, Category="Match|Presentation")
     bool SamplePresentation(FName Name, float Seconds, bool Mirror=false, bool ApplyRoot=false);
+    UFUNCTION(BlueprintPure, Category="Match|Presentation")
+    bool PresentationGloveCenters(FVector& LeftCenter,FVector& RightCenter) const;
+    // Explicit raw mode is used to compare surface registration to the source, before hand IK.
+    bool SampleAuthoredPose(FName Name,float Seconds,bool Mirror,bool ApplyRoot,bool AlignHands,
+                            const FPlayerGreetingPose* Greeting=nullptr);
+    // Sample both outfield performers at the same stage transform. No world or AI motion.
+    UFUNCTION(BlueprintCallable, Category="Match|Presentation")
+    bool SampleGreetingWith(AFootballPlayerActor* Partner,float Seconds,bool Mirror=false);
     UFUNCTION(BlueprintPure, Category="Match|Presentation")
     FName CurrentPresentation() const { return Performance.MotionName.IsNone()?ActiveMotion:Performance.MotionName; }
     UFUNCTION(BlueprintPure, Category="Match|Presentation")
@@ -67,12 +93,17 @@ public:
     bool PresentationGuide(FName Name,float Seconds,bool Mirror,FVector& RootOffset,FVector& BallOffset,bool& HasBall) const;
     UFUNCTION(BlueprintPure, Category="Match|Presentation")
     FVector PresentationPoint(FName Bone) const;
+    float PresentationGirth() const { return BodyFit.Girth; }
+    // Query a posed, weighted skin point. The simulation owns the football and all event timing.
+    UFUNCTION(BlueprintPure, Category="Match|Presentation")
+    bool PresentationContact(FName Take,int32 EventIndex,bool bMirror,FVector& Point,FVector& Outward) const;
     FVector PresentationTrapSite(FName Technique,bool Left) const;
     FVector LiveBall=FVector::ZeroVector;
     // Only the visual ball actor reads this override while a throw is in the hands.
     bool PresentationBall(FVector& Position) const;
     bool BootEnds(int Side,FVector& Heel,FVector& Toe) const;
 #if WITH_EDITOR
+    bool WriteContactPose(FArchive& Ar,int32 Course,int32 FrameIndex,int32 Slot,bool TraceNames=false) const;
     FVector ReviewStrike(bool Left) const;
     FVector ReviewGlove(int Side) const;
     bool ReceivingImpact() const {return Performance.Trapping && Performance.Receipt.Marker;}
@@ -85,17 +116,50 @@ private:
     UPROPERTY() TArray<TObjectPtr<class USkeletalMesh>> Variants;
     UPROPERTY() TMap<FName,TObjectPtr<class UAnimSequence>> Motions;
     UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> Uniform;
+    UPROPERTY() TObjectPtr<USkeletalMeshComponent> Garment;
+    UPROPERTY() TObjectPtr<UMaterialInstanceDynamic> Fabric;
+    UPROPERTY() TArray<TObjectPtr<USkeletalMesh>> Apparel;
+    TMap<FName,FName> CurveNames;
+    TMap<FName,float> GarmentCurves;
+    FString PrintedName;
+    void ResetGarment();
+    void FitGarment();
+    void PublishGarment();
     FPlayerPresentation Performance;
     FMatchFace Face;
+    FPlayerProportions BodyFit;
+    float BodyHeightM=1.8f, BodyMassKg=75.f;
+    bool AdaptiveBody=false;
+    bool UseBodyFit() const;
+    void ContactWeights(float* Weights) const;
+    void FitSkeleton(TArray<FTransform>& Bones) const;
     bool CastReady=false;
     int32 NumberOverride=-1;
     float CurrentDampness=-1.f;
     void UpdateSurface(float Value);
     UPROPERTY() TObjectPtr<class USkeletalMeshComponent> Groom;
     UPROPERTY() TMap<FName,TObjectPtr<class USkeletalMesh>> HairCache;
+    TSharedPtr<struct FStreamableHandle> AppearanceWarmup;
+    FName WarmRoster;
+    int32 WarmId=MIN_int32;
     UPROPERTY() TMap<FName,TObjectPtr<UMaterialInstanceDynamic>> LookMaterials;
     UPROPERTY() TObjectPtr<UStaticMeshComponent> HeldItem;
     FName PropName;
+    // Equipment belongs only to officials. LOD variants reuse the same bone sockets.
+    UPROPERTY() TArray<TObjectPtr<class UProceduralMeshComponent>> OfficialKit;
+    TSharedPtr<const OfficialArt::FUniform> OfficialRig;
+    int32 OfficialRole=INDEX_NONE, DisplayedBoard=-1;
+    TArray<FName> OfficialSockets;
+    YSim::Laws::Official OfficialState;
+    FVector FlagAxis=FVector::DownVector;
+    FVector FlagCross=FVector::ForwardVector;
+    float GestureBlend=0.f;
+    FVector OfficialArm[2][2]{};
+    FVector EarLocal=FVector::ZeroVector;
+    bool FlagLeft=false;
+    void OfficialPose(TArray<FTransform>& Bones,float Dt);
+    void OfficialEquipment(float Dt);
+    void WarmLook(int32 Id,int32 Slot,FName Key);
     void ApplyIdentity(int Id,int Index,bool Changed);
     void ShowProp(FName Key,float Time);
     FVector StrikePoint(int Side, int Type) const;
@@ -123,6 +187,9 @@ private:
     FVector LastRoot{},LastVelocity{},FilteredAccel{};
     int LastSection=-1;
     TArray<FTransform> LastPose,BlendFrom;
+    // Only sampled at entry to a stopped-play take. This history must never
+    // feed back into the ordinary stride, ball contact, or keeper solve.
+    TArray<FTransform> PriorContest;
     float Severity=0, RecoveryRate=1, Support=0, ContactAge=1, RecoveryLoad=0, ContactSign=0;
     uint32 SeenContact=0;
     float Brake=0, BrakeHold=0, Cut=0;

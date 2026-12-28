@@ -5,6 +5,7 @@ public class YFootball2027Unreal : ModuleRules
 	public YFootball2027Unreal(ReadOnlyTargetRules Target) : base(Target)
 	{
 		PCHUsage = PCHUsageMode.UseExplicitOrSharedPCHs;
+		AddEngineThirdPartyPrivateStaticDependencies(Target, "FreeType2");
 
 		PublicDependencyModuleNames.AddRange(new string[] {
 			"Core",

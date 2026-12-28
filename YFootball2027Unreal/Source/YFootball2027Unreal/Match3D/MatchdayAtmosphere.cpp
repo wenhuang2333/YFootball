@@ -1,4 +1,5 @@
 #include "MatchdayAtmosphere.h"
+#include "ManchesterLife.h"
 #include "PlayingSurface.h"
 #include "FootballMatchManager.h"
 #include "Data/YFootballGameInstance.h"
@@ -188,6 +189,14 @@ void AMatchdayAtmosphere::ApplySurfaces()
 {
     const float Wet=.43*Mix.Y*PitchExposure+.57*Puddle;
     const float Snow=.22*Mix.Z*PitchExposure+.78*Pack;
+    const bool DampChanged=AppliedWet!=Wet || AppliedSnow!=Snow;
+    const bool WindChanged=AppliedWind!=float(Mix.X);
+    if (!DampChanged && !WindChanged) return;
+    AppliedWind=float(Mix.X);
+    AppliedWet=Wet;
+    AppliedSnow=Snow;
+    // Dry wind changes don't touch the 100+ exterior surface instances.
+    if (DampChanged)
     for (const FExterior& Finish : Exteriors)
     {
         auto* M=Finish.Material.Get();
@@ -203,7 +212,8 @@ void AMatchdayAtmosphere::ApplySurfaces()
     }
     for (UMaterialInstanceDynamic* M : Surfaces)
     {
-        M->SetScalarParameterValue(TEXT("Wind"),Mix.X);
+        if (WindChanged) M->SetScalarParameterValue(TEXT("Wind"),Mix.X);
+        if (!DampChanged) continue;
         M->SetScalarParameterValue(TEXT("Rain"),Wet);
         M->SetScalarParameterValue(TEXT("Snow"),Snow);
     }
@@ -211,6 +221,7 @@ void AMatchdayAtmosphere::ApplySurfaces()
 
 void AMatchdayAtmosphere::ApplyWeather()
 {
+    ++WeatherRevision;
     ApplySurfaces();
     const float Cover=FMath::Clamp(float(Cloud+.25*(Mix.X-.06)+.884*Mix.Y+.79*Mix.Z),0.f,1.f);
     for (UMaterialInstanceDynamic* M:Lamps) M->SetScalarParameterValue(TEXT("Cover"),Cover);
@@ -344,15 +355,18 @@ void AMatchdayAtmosphere::Tick(float Dt)
         Ceremony=FMath::Max(0.f,Ceremony-Dt);
         LightBanks();
     }
-    if (Fade<1)
+    const bool BlendingWeather=Fade<1;
+    if (BlendingWeather)
     {
         Fade=FMath::Min(1.f,Fade+Dt/1.6f);
         Cloud=FMath::Lerp(CloudStart,Weather==EGroundWeather::Overcast?.69f:0.f,Fade*Fade*(3-2*Fade));
         Mix=FMath::Lerp(StartMix,Target,Fade*Fade*(3-2*Fade));
-        ApplyWeather();
     }
     WeatherClock+=Dt;
     if (WeatherClock>=.125f) { Accumulate(WeatherClock); WeatherClock=0; }
+    // Commit the final wetness only once when a surface step and the
+    // interpolated sky change coincide. Keep the lighting fade continuous.
+    if (BlendingWeather) ApplyWeather();
     if (Mix.Y>.01 || Mix.Z>.01)
     {
         if (auto* PC=GetWorld()->GetFirstPlayerController())
@@ -371,7 +385,24 @@ void AMatchdayAtmosphere::Tick(float Dt)
 
 void AMatchdayAtmosphere::CelebrateGoal()
 {
+    StartFountains(false);
+}
+void AMatchdayAtmosphere::StartFountains(bool bOpening)
+{
     Cheer=6;
+    for(TActorIterator<AManchesterLife> It(GetWorld());It;++It)
+    {
+        if(It->GetLevel()!=GetLevel() || It->bCampusOnly)continue;
+        // The manager commits the fixture view after Opening(). Manchester
+        // resolves this pending request on its next tick against the actual venue.
+        if(bOpening || It->IsLocalView())It->OnMatchEvent(bOpening);
+        if(It->IsLocalView() && !(bOpening?It->bOpeningShow:It->bGoalShow))
+        {
+            Age=-1;
+            Sparks->SetVisibility(false);
+            return;
+        }
+    }
     Age=0;
     Sparks->SetVisibility(true);
     UE_LOG(LogTemp,Display,TEXT("Matchday goal sparks %s %s"),*GetNameSafe(Sparks->GetStaticMesh()),*GetNameSafe(Sparks->GetMaterial(0)));

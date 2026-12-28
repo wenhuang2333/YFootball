@@ -1,4 +1,5 @@
 #include "Match3D/BernabeuShow.h"
+#include "Match3D/BernabeuCanopy.h"
 #include "Match3D/FootballMatchManager.h"
 #include "Match3D/MatchdayAtmosphere.h"
 #include "Match3D/SupporterSection.h"
@@ -59,6 +60,7 @@ void ABernabeuShow::BeginPlay()
     Roof->SetMaterial(1,Lattice);
     Roof->SetCastShadow(true);
     RebuildRoof(true);
+    SetupDisplay();
     // Light only the interior. No global exposure or directional light overrides.
     for(int32 I=0;I<4;++I)
     {
@@ -88,8 +90,12 @@ void ABernabeuShow::BeginPlay()
         if(!FPackageName::DoesPackageExist(Folder+Key)) Key=FString(TEXT("Groom34_"))+Id;
         if(FPackageName::DoesPackageExist(Folder+Key)) Styles.Emplace(Folder+Key+TEXT(".")+Key);
     }
-    Styles.AddUnique(FSoftObjectPath(TEXT("/Game/MatchPlayers/Performance/Groom34_Buzz.Groom34_Buzz")));
+    if(FPackageName::DoesPackageExist(Folder+TEXT("Groom34_Buzz")))
+        Styles.AddUnique(FSoftObjectPath(TEXT("/Game/MatchPlayers/Performance/Groom34_Buzz.Groom34_Buzz")));
     AppearanceWarmup=UAssetManager::GetStreamableManager().RequestAsyncLoad(Styles);
+    for(AActor* A:GetLevel()->Actors)
+        if(auto* Local=Cast<ABernabeuClimate>(A)) Climate=Local;
+    PrepareCelebration();
     InitRoad();
     RefreshCrowd();
     BuildFrontLODs();
@@ -100,164 +106,24 @@ void ABernabeuShow::BeginPlay()
 
 void ABernabeuShow::LightRoof()
 {
+    const float Dimming=Climate.IsValid()?Climate->Evening():0.f;
+    if(PreviousSlide==Progress && Dimming==PreviousDim) return;
+    PreviousSlide=Progress;
+    PreviousDim=Dimming;
     const float Coverage=FMath::SmoothStep(0.f,1.f,Progress);
     for(int32 I=0;I<RoofLights.Num();++I)
     {
         const float Factor=FMath::SmoothStep(.035f+.045f*I,.92f,Coverage);
-        RoofLights[I]->SetIntensity(1450.f+5900.f*Factor);
-    }
-}
 
-void ABernabeuShow::InitRoad()
-{
-    if(Axles.Num()!=2) return;
-    for(AActor* Actor:GetLevel()->Actors)
-    {
-        auto* A=Cast<AStaticMeshActor>(Actor);
-        if(!A) continue;
-        if(A->ActorHasTag(TEXT("MadridSignal")))
-        {
-            auto* C=A->GetStaticMeshComponent();
-            for(FName Slot : {FName("BE_Go"), FName("BE_Wait"), FName("BE_Stop")})
-            {
-                int32 I=C->GetMaterialIndex(Slot);
-                if(I>=0) Signals.Add(C->CreateDynamicMaterialInstance(I));
-            }
-        }
-        if(!A->ActorHasTag(TEXT("MadridDrive"))) continue;
-        const bool Estate=A->ActorHasTag(TEXT("MadridEstate"));
-        FCar& C=Cars.AddDefaulted_GetRef();
-        C.Body=A;
-        C.North=A->ActorHasTag(TEXT("MadridNorth"));
-        C.Offset=A->GetActorLocation().X;
-        C.Cruise=875.+(Estate?0.:105.)+86.*FMath::Sin(C.Offset*.0013);
-        auto* Component=A->GetStaticMeshComponent();
-        const int32 Tail=Component->GetMaterialIndex(TEXT("BE_Stop"));
-        if(Tail!=INDEX_NONE) C.Tail=Component->CreateDynamicMaterialInstance(Tail);
-        C.Radius=Estate?35.5:33.2;
-        for(int32 I=0;I<2;++I)
-        {
-            auto* Wheel=NewObject<UStaticMeshComponent>(A);
-            Wheel->SetMobility(EComponentMobility::Movable);
-            Wheel->SetCanEverAffectNavigation(false);
-            Wheel->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-            Wheel->SetStaticMesh(Axles[Estate?1:0]);
-            Wheel->SetVisibleInRayTracing(false);
-            Wheel->SetCastShadow(false);
-            Wheel->SetupAttachment(A->GetRootComponent());
-            Wheel->SetRelativeLocation(FVector(I?144:-146.7,0,C.Radius));
-            Wheel->SetCullDistance(23000);
-            Wheel->RegisterComponent();
-            C.Wheels[I]=Wheel;
-        }
+        RoofLights[I]->SetIntensity(1450.f+5900.f*Factor+Dimming*2490.f*(1.f-Factor));
     }
-    UE_LOG(LogTemp,Display,TEXT("Madrid traffic cars=%d axles=%d"),Cars.Num(),2*Cars.Num());
-}
-
-void ABernabeuShow::Drive(float Dt)
-{
-    RoadTime+=Dt;
-    auto* PC=GetWorld()->GetFirstPlayerController();
-    if(Cars.IsEmpty() || !PC || !PC->PlayerCameraManager) return;
-    const FVector Eye=PC->PlayerCameraManager->GetCameraLocation();
-    // The bowl hides both carriageways. Keep phase, skip transform uploads.
-    const bool Outside=Eye.Z>5200 || FMath::Abs(Eye.X)>9200 || FMath::Abs(Eye.Y)>8200;
-    const double Phase=FMath::Fmod(RoadTime+8.,27.);
-    const int32 Signal=Phase<14.?0:Phase<17.?1:2;
-    const bool Wet=Atmosphere.IsValid() && (Atmosphere->Weather==EGroundWeather::Rain || Atmosphere->Weather==EGroundWeather::Snow);
-    if(Signal!=LastSignal)
-    {
-        LastSignal=Signal;
-        for(int I=0;I<Signals.Num();++I) Signals[I]->SetScalarParameterValue(TEXT("Power"),(I==Signal)?8.f:.045f);
-    }
-    // Integrate the headway controller in centimetres, including out of sight.
-    // All drivers sample the previous substep before any car advances.
-    for(double Left=Dt;Left>0.;)
-    {
-        const double Step=FMath::Min(.05,Left);
-        Left-=Step;
-        for(FCar& C:Cars)
-        {
-            const double Dir=C.North?1.:-1.;
-            double Gap=72000.,Lead=0.;
-            for(const FCar& Other:Cars)
-            {
-                if(&C==&Other || C.North!=Other.North) continue;
-                double D=Dir*(Other.Offset-C.Offset);
-                if(D<0.) D+=72000.;
-                if(D<Gap){Gap=D;Lead=Other.Speed;}
-            }
-            Gap-=493.;
-            const double Stop=Dir*((C.North?2500.:3500.)-C.Offset)-250.;
-            if(Stop>0. && Stop<Gap && (Signal==2 || (Signal==1 && Stop>C.Speed*C.Speed/610.)))
-            {
-                Gap=Stop;
-                Lead=0.;
-            }
-            const double Brake=Wet?170.:240.;
-            const double SpeedLimit=C.Cruise*(Wet?.78:1.);
-            const double Desired=136.+FMath::Max(0.,C.Speed*(Wet?1.63:1.25)+C.Speed*(C.Speed-Lead)/(2.*FMath::Sqrt(143.*Brake)));
-            C.Accel=FMath::Max(-450.,143.*(1.-FMath::Pow(C.Speed/SpeedLimit,4.)-FMath::Square(Desired/FMath::Max(1.,Gap))));
-            C.Advance=FMath::Clamp(C.Speed*Step+.5*C.Accel*Step*Step,0.,FMath::Max(0.,Gap-75.));
-        }
-        for(FCar& C:Cars)
-        {
-            C.Speed=FMath::Clamp(C.Speed+C.Accel*Step,0.,2.*C.Advance/Step);
-            C.Offset+=C.North?C.Advance:-C.Advance;
-            if(C.Offset>36000.) C.Offset-=72000.;
-            if(C.Offset<-36000.) C.Offset+=72000.;
-            C.Travel+=C.Advance;
-        }
-    }
-#if WITH_EDITOR
-    if(bReview && (int(RoadTime*2)!=int((RoadTime-Dt)*2)))
-    {
-        int32 Stopped=0;
-        double Gap=72000.;
-        for(const auto& C:Cars)
-        {
-            if(C.Speed<50.) ++Stopped;
-            for(const auto& B:Cars)
-                if(&C!=&B && C.North==B.North)
-                {
-                    const double Dist=FMath::Abs(B.Offset-C.Offset);
-                    Gap=FMath::Min(Gap,FMath::Min(Dist,72000.-Dist));
-                }
-        }
-        UE_LOG(LogTemp,Display,TEXT("Madrid road signal=%d stopped=%d spacing=%.0f wet=%d"),Signal,Stopped,Gap,Wet);
-    }
-#endif
-    if(Outside!=bOutside && Atmosphere.IsValid()) Atmosphere->SetExteriorView(Outside);
-    if(!Outside){bOutside=false;return;}
-    // Surveyed centre lines in metres, UE Y points west.
-    static const FVector2D East[]={{-440,186.8},{-321.6,186.1},{-166.8,184.6},{-72,184.8},{114.4,182.4},{294.7,181.6},{367.2,182.9}};
-    static const FVector2D West[]={{-440,199.2},{-334.7,199},{-194,197.6},{-71,197.3},{136.5,197.5},{280.5,195.4},{366.9,195.3}};
-    for(const FCar& C:Cars)
-    {
-        auto* Body=C.Body.Get();
-        if(!Body) continue;
-        const auto* Lane=C.North?East:West;
-        const double Travel=C.Travel;
-        const double X=C.Offset;
-        if(auto* M=C.Tail.Get()) M->SetScalarParameterValue(TEXT("Power"),C.Accel<-55. || C.Speed<35.?6.f:.5f);
-        int32 I=1;
-        while(I<6 && Lane[I].X*100.<X) ++I;
-        const FVector2D D=Lane[I]-Lane[I-1];
-        const double Y=Lane[I-1].Y*100.+(X-Lane[I-1].X*100.)*D.Y/D.X;
-        const FVector Pos(X,Y,-38.);
-        const bool Wrap=FMath::Abs(Body->GetActorLocation().X-X)>36000.;
-        Body->SetActorLocationAndRotation(Pos,FRotator(0,FMath::RadiansToDegrees(FMath::Atan2(D.Y,D.X))+(C.North?0:180),0),
-            false,nullptr,Wrap || !bOutside?ETeleportType::TeleportPhysics:ETeleportType::None);
-        for(const auto& W:C.Wheels)
-            if(W.IsValid()) W->SetRelativeRotation(FRotator(-FMath::RadiansToDegrees(Travel/C.Radius),0,0));
-    }
-    bOutside=true;
 }
 
 void ABernabeuShow::EndPlay(const EEndPlayReason::Type Reason)
 {
     if(Atmosphere.IsValid() && Reason==EEndPlayReason::RemovedFromWorld)
         { Atmosphere->SetPitchExposure(1.f); Atmosphere->SetExteriorView(false); }
+    StopCelebration();
     AppearanceWarmup.Reset();
     Super::EndPlay(Reason);
 }
@@ -383,87 +249,102 @@ void ABernabeuShow::UpdateFrontLODs(bool bReset)
 
 void ABernabeuShow::SetRoofClosed(bool bClosed)
 {
-    bClose=bClosed;
+    TravelTo(bClosed?1.f:0.f);
+}
+void ABernabeuShow::TravelTo(float Fraction)
+{
+    TargetCoverage=FMath::Clamp(Fraction,0.f,1.f);
+    bClose=TargetCoverage>=.5f;
+}
+
+void ABernabeuShow::PublishFold(float Slide)
+{
+    // The velocity pass needs the actual preceding frame even on a reversal.
+    // R and G travel in one uniform update per material.
+    FoldTravel=FLinearColor(Slide,FoldTravel.R,0.f,1.f);
+    static const FName TravelName(TEXT("Travel"));
+    SlidingSkin->SetVectorParameterValue(TravelName,FoldTravel);
+    SlidingTruss->SetVectorParameterValue(TravelName,FoldTravel);
 }
 
 void ABernabeuShow::RebuildRoof(bool bCreate)
 {
-    // Two banks of six trusses. Fixed vertex order permits incremental updates.
-    const double Slide=Progress*Progress*(3.-2.*Progress);
-    const double Step=108.+Slide*(1212.-108.);
+    CSV_SCOPED_TIMING_STAT_EXCLUSIVE(MadridRoof);
+    const double Slide=MadridRoof::Curve(Progress);
+    if(!bCreate && SlidingSkin && SlidingTruss)
+    {
+        // Update the position, velocity and normal from the fold pair.
+        // Refresh the virtual shadow map for every moving frame including
+        // reversals. A stationary roof is rigid and can reuse its shadow.
+        bRoofMoving=Progress!=TargetCoverage;
+        const auto Mode=bRoofMoving?
+            EShadowCacheInvalidationBehavior::Always:EShadowCacheInvalidationBehavior::Rigid;
+        if(Roof->ShadowCacheInvalidationBehavior!=Mode)
+        {
+            Roof->ShadowCacheInvalidationBehavior=Mode;
+            Roof->MarkRenderStateDirty();
+        }
+        PublishFold(float(Slide));
+        return;
+    }
+    if(bCreate && MembraneFinish && TrackFinish)
+    {
+        SlidingSkin=UMaterialInstanceDynamic::Create(MembraneFinish,this);
+        SlidingTruss=UMaterialInstanceDynamic::Create(TrackFinish,this);
+        Roof->SetMaterial(0,SlidingSkin);
+        Roof->SetMaterial(1,SlidingTruss);
+        FoldTravel.R=float(Slide);
+        PublishFold(float(Slide));
+        Roof->ShadowCacheInvalidationBehavior=EShadowCacheInvalidationBehavior::Rigid;
+    }
+    const bool Baked=SlidingSkin && SlidingTruss;
     for(int32 Part=0;Part<2;++Part)
     {
+        const int Count=MadridRoof::FaceCount(Part);
         TArray<FVector> V,N;
         TArray<int32> Tri;
-        TArray<FVector2D> UV;
-        auto Quad=[&](FVector A,FVector B,FVector C,FVector D)
+        TArray<FVector2D> UV,Raised,Lowered,Height;
+        V.Reserve(Count*4);N.Reserve(Count*4);
+        if(bCreate){Tri.Reserve(Count*6);UV.Reserve(Count*4);}
+        TArray<MadridRoof::Face> Open;
+        if(Baked)
+        {
+            Open.Reserve(Count);
+            MadridRoof::Build(Part,0.,[&](const MadridRoof::Face& F){Open.Add(F);});
+            Raised.Reserve(Count*4);Lowered.Reserve(Count*4);Height.Reserve(Count*4);
+        }
+        // The closed envelope bounds both endpoints. UV0 stores the two
+        // displacement axes. UV1..3 keep area-weighted normals to recover
+        // the exact panel slopes at every intermediate fold.
+        MadridRoof::Build(Part,Baked?1.:Slide,[&](const MadridRoof::Face& F)
         {
             const int32 I=V.Num();
-            V.Append({A,B,C,D});
-            const FVector Normal=FVector::CrossProduct(B-A,D-A).GetSafeNormal();
-            for(int32 J=0;J<4;++J) N.Add(Normal);
+            const auto Raw=F.Normal();
+            const double Inv=1./Raw.Norm();
+            const auto B=Raw*Inv;
+            const auto A=Baked?Open[I/4].Normal()*Inv:B;
+            for(int32 J=0;J<4;++J)
+            {
+                const auto P=F.P[J];
+                V.Emplace(P.X,P.Y,P.Z);
+                N.Emplace(B.X,B.Y,B.Z);
+                if(Baked)
+                {
+                    const auto D=Open[I/4].P[J]-P;
+                    UV.Emplace(D.X/MadridRoof::Unit,D.Z);
+                    Raised.Emplace(A.X,A.Y);Lowered.Emplace(B.X,B.Y);Height.Emplace(A.Z,B.Z);
+                }
+            }
             if(bCreate)
             {
                 Tri.Append({I,I+2,I+1,I,I+3,I+2});
-                UV.Append({{0,0},{1,0},{1,1},{0,1}});
+                if(!Baked) UV.Append({{0,0},{1,0},{1,1},{0,1}});
             }
-        };
-        auto Beam=[&](FVector P,FVector Q,double Width)
-        {
-            const FVector U(Width,0,0);
-            const FVector W=FVector::CrossProduct(Q-P,U).GetSafeNormal()*Width;
-            Quad(P+U+W,P-U+W,Q-U+W,Q+U+W);
-            Quad(P-U-W,P+U-W,Q+U-W,Q-U-W);
-            Quad(P+U-W,P+U+W,Q+U+W,Q+U-W);
-            Quad(P-U+W,P-U-W,Q-U-W,Q-U+W);
-        };
-        for(int32 Side:{-1,1})
-        {
-            auto Point=[&](double J,double T,double Height)
-            {
-                return FVector(Side*(6060.-J*Step),T*4250.,7240.+225.*(1.-T*T)+Height);
-            };
-            for(int32 J=0;J<6;++J)
-            {
-                if(Part==1)
-                {
-                    for(int32 Edge:{-1,1})
-                        Beam(Point(J,Edge,-206),Point(J,Edge,-266),29);
-                }
-                for(int32 K=0;K<24;++K)
-                {
-                    const double T=K/12.-1., U=(K+1)/12.-1.;
-                    if(Part==1)
-                    {
-                        Beam(Point(J,T,0),Point(J,U,0),19);
-                        Beam(Point(J,T,-205),Point(J,U,-205),13);
-                        Beam(Point(J,T,K%2?-205:0),Point(J,U,K%2?0:-205),8);
-                    }
-                    else if(J<5)
-                    {
-                        auto Skin=[&](int32 L,double Z){
-                            return Point(J+L/8.,Z,9.+(32.+95.*Slide)*FMath::Sin(PI*L/8.));
-                        };
-                        // Flexible edge seals sit on both tracks. End skirts close
-                        // the gaps below the outermost arch and above the fixed roof.
-                        if(!J) Quad(Point(0,T,9),Point(0,U,9),FVector(Side*6060.,U*4250,6890),FVector(Side*6060.,T*4250,6890));
-                        for(int32 L=0;L<8;++L)
-                        {
-                            if(K==0 || K==23)
-                            {
-                                const double Edge=K==0?-1.:1.;
-                                auto A=Skin(L,Edge), B=Skin(L+1,Edge);
-                                Quad(A,B,FVector(B.X,B.Y,6975),FVector(A.X,A.Y,6975));
-                            }
-                            if(Side>0) Quad(Skin(L,U),Skin(L+1,U),Skin(L+1,T),Skin(L,T));
-                            else Quad(Skin(L,T),Skin(L+1,T),Skin(L+1,U),Skin(L,U));
-                        }
-                    }
-                }
-            }
-        }
-        if(bCreate) Roof->CreateMeshSection(Part,V,Tri,N,UV,TArray<FColor>(),TArray<FProcMeshTangent>(),false);
+        });
+        check(V.Num()==Count*4);
+        if(bCreate) Roof->CreateMeshSection(Part,V,Tri,N,UV,Raised,Lowered,Height,TArray<FColor>(),TArray<FProcMeshTangent>(),false);
         else Roof->UpdateMeshSection(Part,V,N,UV,TArray<FColor>(),TArray<FProcMeshTangent>());
+        if(bCreate) UE_LOG(LogTemp,Display,TEXT("MADRID64 canopy part=%d vertices=%d baked=%d"),Part,V.Num(),Baked);
     }
 }
 
@@ -471,7 +352,8 @@ void ABernabeuShow::Tick(float Dt)
 {
     Super::Tick(Dt);
     CSV_SCOPED_TIMING_STAT_EXCLUSIVE(MadridShow);
-    Drive(Dt);
+    if(!Climate.IsValid() || !Climate->SkyFinish) Drive(Dt);
+    UpdateCelebration(Dt);
     if(!Match.IsValid()) return;
     const bool Live=Match->GetViewMode()==EAppViewMode::Live3DMatch;
     const auto& W=Match->GetSimWorld();
@@ -488,6 +370,7 @@ void ABernabeuShow::Tick(float Dt)
             UE_LOG(LogTemp,Display,TEXT("Madrid walk-on collection requested"));
         }
         LastSecond=-1;
+        LastPensHome=LastPensAway=-1;
         Goals=0;
         Cheer=Live?3.f:0.f;
         bSwap=false;
@@ -507,12 +390,19 @@ void ABernabeuShow::Tick(float Dt)
             if(auto* Block=Weak.Get())
             {
                 if(Live) Block->SetAttendance(bSwap?.95f:Demand);
-                Block->Spectators->SetVisibility(Live);
+                // UpdateFrontLODs owns front visibility. A show/hide pair in
+                // this frame would issue two proxy rebuilds for each section.
+                if(!FrontLODs.Contains(Block->Spectators.Get())) Block->Spectators->SetVisibility(Live);
                 Count+=Block->Spectators->GetInstanceCount();
             }
         }
         UE_LOG(LogTemp,Display,TEXT("Madrid attending %d live=%d away=%d"),Count,Live,bSwap);
-        if(!Live) for(const auto& Text:Screens) Text->SetText(FText::FromString(TEXT("REAL MADRID")));
+        if(!Live) DisplayLine(TEXT("REAL MADRID"),false);
+    }
+    if(Changed)
+    {
+        if(Live && !Match->IsTrainingSandbox()) OnCeremonyStart();
+        else StopCelebration();
     }
     if(Changed || Live) UpdateFrontLODs(Changed);
     if(Atmosphere.IsValid() && Weather!=int32(Atmosphere->Weather))
@@ -527,17 +417,28 @@ void ABernabeuShow::Tick(float Dt)
         ++ReviewFrame;
         if(ReviewFrame<150) SetRoofClosed(ReviewFrame>21 && ReviewFrame<=86);
     }
-    const float Next=FMath::Clamp(Progress+(bClose?1.f:-1.f)*(bReview?1.f/46.f:Dt/18.f),0.f,1.f);
+    const float Next=FMath::FInterpConstantTo(Progress,TargetCoverage,bReview?1.f:Dt,bReview?1.f/46.f:1.f/18.f);
     if(Next!=Progress)
     {
         Progress=Next;
         RebuildRoof(false);
-        LightRoof();
         if(Atmosphere.IsValid()) Atmosphere->SetPitchExposure(1.f-Progress*Progress*(3.f-2.f*Progress));
-        if(Progress==1.f || Progress==0.f)
+        if(Progress==TargetCoverage)
             UE_LOG(LogTemp,Display,TEXT("Madrid roof %.2f at %.2f light %.0f shadow %d"),Progress,W.MatchMinutes,RoofLights[0]->Intensity,Roof->CastShadow?1:0);
     }
+    else if(SlidingSkin && SlidingTruss && FoldTravel.R!=FoldTravel.G)
+    {
+        // One settling frame resets velocity at the stationary endpoint.
+        PublishFold(FoldTravel.R);
+    }
+    LightRoof();
     if(!Live) return;
+    const bool Shootout=W.Shootout.Started;
+    const int32 PenH=Shootout?W.Shootout.Series.Goals[0]:-1;
+    const int32 PenA=Shootout?W.Shootout.Series.Goals[1]:-1;
+    const bool PenChanged=LastPensHome!=PenH || LastPensAway!=PenA;
+    if(!Match->IsTrainingSandbox() && !W.Ref.Abandoned)
+        OnScoring(W.HomeGoals,W.AwayGoals,W.Phase==YSim::EMatchPhase::FullTime,Shootout?W.Shootout.Series.Winner:-1);
     const int32 Total=W.HomeGoals+W.AwayGoals;
     const int32 Sec=FMath::Max(0,FMath::FloorToInt(W.MatchMinutes*60.f)+W.AddedSeconds());
     const bool Goal=Total>Goals;
@@ -563,17 +464,18 @@ void ABernabeuShow::Tick(float Dt)
     }
 #endif
     const bool Flash=Cheer>3.f;
-    if(LastSecond!=Sec || Total!=Goals || LastHalf!=W.Half || (Flash && Cheer-Dt<=3.f))
+    if(LastSecond!=Sec || Total!=Goals || PenChanged || LastHalf!=W.Half || (Flash && Cheer-Dt<=3.f))
     {
+        LastPensHome=PenH;LastPensAway=PenA;
         const FString H=Match->GetHomeClubAbbr(), A=Match->GetAwayClubAbbr();
-        const FString Line=FString::Printf(TEXT("%s   %d - %d   %s    %02d:%02d"),
-            *(bSwap?A:H),bSwap?W.AwayGoals:W.HomeGoals,bSwap?W.HomeGoals:W.AwayGoals,*(bSwap?H:A),Sec/60,Sec%60);
-        const FText SharedLine=FText::FromString(Line);
-        for(const auto& Text:Screens)
-        {
-            Text->SetText(SharedLine);
-            Text->SetTextRenderColor(Cheer-Dt>3.f?FColor(255,190,25):FColor::White);
-        }
+        const int32 Regular=FMath::Max(0,FMath::FloorToInt(W.MatchMinutes*60.f));
+        const int32 Added=W.AddedSeconds();
+        const FString Extra=Added>0?FString::Printf(TEXT(" +%02d:%02d"),Added/60,Added%60):FString();
+        const FString Stamp=Shootout?FString::Printf(TEXT("PEN %d - %d"),bSwap?PenA:PenH,bSwap?PenH:PenA)
+                                   :FString::Printf(TEXT("%02d:%02d%s"),Regular/60,Regular%60,*Extra);
+        const FString Line=FString::Printf(TEXT("%s   %d - %d   %s    %s"),
+            *(bSwap?A:H),bSwap?W.AwayGoals:W.HomeGoals,bSwap?W.HomeGoals:W.AwayGoals,*(bSwap?H:A),*Stamp);
+        DisplayLine(Line,Cheer-Dt>3.f);
         if(LastSecond/300!=Sec/300 || Goal || LastSecond<0 || LastHalf!=W.Half)
             UE_LOG(LogTemp,Display,TEXT("Madrid Halo %s half %d sim %d-%d cheer %.1f roof %.2f"),*Line,W.Half,W.HomeGoals,W.AwayGoals,Cheer,Progress);
         LastSecond=Sec;LastHalf=W.Half;Goals=Total;

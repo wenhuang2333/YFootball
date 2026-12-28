@@ -74,6 +74,9 @@ struct FYFUIState
 	bool bSquadEditPositions = false;
 	ESquadDrawerMode SquadDrawer = ESquadDrawerMode::None;
 	bool bShowCoachModal = false;
+	bool bShirtPanel = false;
+	int32 ShirtSelection = INDEX_NONE;
+	int32 ShirtChoice = 0;
 	int32 SquadPopupOwnedIdx = -1;      // >=0 opens Player Action Modal
 	int32 SquadPopupSlotIdx = -1;       // >=0 if opened from pitch slot
 	int32 SquadPopupMode = 0;           // 0 menu, 1 role/pos, 2 progression buckets
@@ -173,6 +176,8 @@ struct FYFUIState
 	EYFPage PreMatchReturnPage = EYFPage::Hub;
 	bool bPreMatchHumanControl = true;
     bool bExtraTimeIfDraw = false;
+    bool bShootoutIfDraw = false;
+    bool bExtraTimeSubstitution = false;
 	EPauseSubTab PauseSubTab = EPauseSubTab::Menu;
 	bool bPauseConfirmForfeit = false;
 	bool bShowHalfTimeSquad = false;
@@ -212,6 +217,8 @@ struct FYFViewCtx
 	void StartMatch(bool bHumanControl) const;
 };
 
+TSharedRef<SWidget> YFTourButton(const FYFViewCtx& Ctx,bool Campus);
+TSharedRef<SWidget> YFBuildTourView(const FYFViewCtx& Ctx);
 TSharedRef<SWidget> YFBuildHubView(const FYFViewCtx& Ctx);
 TSharedRef<SWidget> YFBuildLockerView(const FYFViewCtx& Ctx);
 TSharedRef<SWidget> YFBuildSquadView(const FYFViewCtx& Ctx);

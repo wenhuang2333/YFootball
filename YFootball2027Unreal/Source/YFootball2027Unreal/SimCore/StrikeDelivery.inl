@@ -63,7 +63,7 @@ static EStrikeTechnique AuthoredStrike(const FSimPlayer& P,const FSimBall& Ball,
 static float NearestStrikeOpponent(const FSimMatchWorld& W,const FSimPlayer& P)
 {
     float Range=100.f;
-    for(const auto& Other:W.Players)if(Other.Team!=P.Team && !Other.bSentOff)
+    for(const auto& Other:W.Players)if(Other.Team!=P.Team && !Other.Unavailable())
         Range=std::min(Range,(P.Pos-Other.Pos).Len2D());
     return Range;
 }

@@ -32,7 +32,7 @@ struct FPlayerKeeperGather
             // already in progress. A missing marker must not trigger a low scoop.
             if(!Holding)Entry=Lift(P.ContactBall.Z>.03f?P.ContactBall.Z:BallHeight);
             Holding=true;After=0.f;Tracking=true;Grip=1.f;
-            const float Age=std::max(0.f,1.15f-P.HoldTime);
+            const float Age=P.GripAge();
             // Approach with the spine, extend the knees after the palms close.
             // Reach the same upright posture for a low bounce or a chest catch.
             if(Age<.52f){

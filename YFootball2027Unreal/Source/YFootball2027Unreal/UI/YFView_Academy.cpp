@@ -155,7 +155,9 @@ TSharedRef<SWidget> YFBuildAcademyView(const FYFViewCtx& Ctx)
 	[
 		SNew(SHorizontalBox)
 		+ SHorizontalBox::Slot().FillWidth(1.f).Padding(0.f, 0.f, 3.f, 0.f)
-		[ SNew(SYFNeoButton).Label(TEXT("左旋")).Variant(EYFButtonVariant::DarkGhost).MinHeight(28.f).FontSize(10).OnClicked(FOnClicked::CreateLambda([Ctx]() { if (Ctx.MatchMgr) Ctx.MatchMgr->AddAcademyOrbit(-30.f, 0.f); return FReply::Handled(); })) ]
+		[ YFTourButton(Ctx,true) ]
+        + SHorizontalBox::Slot().FillWidth(1.f).Padding(3.f,0)
+        [ SNew(SYFNeoButton).Label(TEXT("左旋")).Variant(EYFButtonVariant::DarkGhost).MinHeight(28.f).FontSize(10).OnClicked(FOnClicked::CreateLambda([Ctx]() { if (Ctx.MatchMgr) Ctx.MatchMgr->AddAcademyOrbit(-30.f, 0.f); return FReply::Handled(); })) ]
 		+ SHorizontalBox::Slot().FillWidth(1.f).Padding(3.f, 0.f)
 		[ SNew(SYFNeoButton).Label(TEXT("右旋")).Variant(EYFButtonVariant::DarkGhost).MinHeight(28.f).FontSize(10).OnClicked(FOnClicked::CreateLambda([Ctx]() { if (Ctx.MatchMgr) Ctx.MatchMgr->AddAcademyOrbit(30.f, 0.f); return FReply::Handled(); })) ]
 		+ SHorizontalBox::Slot().FillWidth(1.f).Padding(3.f, 0.f, 0.f, 0.f)

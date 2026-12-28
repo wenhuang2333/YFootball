@@ -2,6 +2,40 @@
 // LastTouch*, velocities, pass results or the referee's offside snapshot.
 namespace Tactics
 {
+    static float FootReach(const FSimPlayer& P)
+    {
+        const auto& A = P.Profile;
+        return A.bIsGK ? 1.45f : .78f + (A.Interception - 60.f) * .0045f + (A.DefEngagement - 60.f) * .0028f;
+    }
+
+    // Check a possible near miss at actual capture instants. Extrapolate the
+    // runner's current velocity only, without access to a private pass target.
+    static bool CanMeetLowPass(const FSimPlayer& P, FSimBall Path, float Water, float Snow, float Until)
+    {
+        if (P.Profile.bIsGK || Path.Vel.Len() > 21.f) return false;
+        const float Ready = std::max({P.TouchCooldown, P.StunTimer, Path.FreeKickGraceTimer});
+        const float Reach = std::min(1.05f, FootReach(P));
+        for (int Step = 0; Step <= 10; ++Step)
+        {
+            const float At = Step * SimFixedDt;
+            if (At >= Until) break;
+            if (Step > 0)
+            {
+                for (int Half = 0; Half < 2; ++Half)
+                    if (AdvanceBall(Path, SimFixedDt * .5f, Water, Snow)) return false;
+            }
+            if (std::fabs(Path.Pos.X) > PitchHalfX + BallRadius ||
+                std::fabs(Path.Pos.Y) > PitchHalfY + BallRadius) return false;
+            if (At < Ready || Path.Pos.Z >= 1.35f) continue;
+            const Vec3 Delta = P.Pos + P.Vel * At - Path.Pos;
+            const float Distance = Delta.Len2D();
+            if (Distance < Reach && (Distance <= .28f || Path.Vel.Len() <= 4.f ||
+                                     Vec3::Dot2D(Delta, Path.Vel.Norm2D()) >= -.07f))
+                return true;
+        }
+        return false;
+    }
+
     static void Advantage(FControlRead& R, float Home)
     {
         R.HomeShare = Unit(Home);
@@ -72,6 +106,72 @@ namespace Tactics
     }
 }
 
+// The long flight scan prioritises interceptors who can *run* to the
+// path. In the last stride the rolling ball may come to a boot instead.
+// Test both teams at the capture instants using observable motion only.
+// This is an intention to challenge. Only the live contact can win it.
+void FSimMatchWorld::ReadLastStride(FControlRead& Read) const
+{
+    constexpr int Span = 10;
+    constexpr float Horizon = Span * SimFixedDt;
+    if (Read.Kind != EBallSituation::GroundPass || Ball.Pos.Z > .65f || Ball.Vel.Z > 2.f ||
+        Ball.FreeKickGraceTimer > Horizon)
+        return;
+    const float Pace = Ball.Vel.Len2D();
+    if (Pace < 4.f || Pace > 21.f) return;
+    const float Range = 1.08f + (Pace + 10.f) * Horizon;
+    std::array<int, 22> Close{};
+    int Count = 0;
+    for (const auto& P : Players)
+    {
+        const auto& Best = Read.Claim[P.Team];
+        if (Best.Player >= 0 && !Best.ClosingOnly && Best.ContactSec < Horizon + .035f) continue;
+        if (P.Profile.bIsGK || P.Unavailable() || P.StunTimer > Horizon || P.TouchCooldown > Horizon || P.WindTicks ||
+            P.SkillTimer > 0 || P.Index == Ball.LastTouchPlayerIdx || (P.InRestartWall && Ref.WallSteps > 0))
+            continue;
+        const auto Gap = P.Pos - Ball.Pos;
+        if (Vec3::Dot2D(Gap, Gap) > Range * Range || AvoidOffside(P.Index)) continue;
+        Close[Count++] = P.Index;
+    }
+    if (!Count) return;
+    const float Grip = 1.f - .15f * Water - .18f * LooseSnow;
+    auto Path = Ball;
+    for (int K = 0; K <= Span; ++K)
+    {
+        const float At = K * SimFixedDt;
+        if (K)
+            for (int Sub = 0; Sub < 2; ++Sub)
+                if (AdvanceBall(Path, SimFixedDt * .5f, Water, LooseSnow)) return;
+        if (std::fabs(Path.Pos.X) > PitchHalfX + BallRadius || std::fabs(Path.Pos.Y) > PitchHalfY + BallRadius)
+            return;
+        const float Speed = Path.Vel.Len();
+        if (At < Ball.FreeKickGraceTimer || Path.Pos.Z >= 1.35f || Speed > 21.f) continue;
+        const Vec3 Axis = Path.Vel.Norm2D();
+        for (int N = 0; N < Count; ++N)
+        {
+            const auto& P = Players[Close[N]];
+            auto& Best = Read.Claim[P.Team];
+            if (At < std::max(P.TouchCooldown, P.StunTimer) || At > Best.ContactSec + SimFixedDt) continue;
+            const Vec3 Gap = P.Pos + P.Vel * At - Path.Pos;
+            const float Along = Vec3::Dot2D(Gap, Axis);
+            const float D2 = Vec3::Dot2D(Gap, Gap);
+            // Only the forecast allows for changing stride. The real boot
+            // radius at contact is unchanged, even if we miss by a hair.
+            const float Time = std::max(0.f, At - P.StunTimer);
+            const float Adjust = .35f * (4.2f + .037f * P.Profile.Burst) * Grip * Time * Time;
+            const float Reach = std::min(1.05f, Tactics::FootReach(P)) + Adjust;
+            if (D2 >= Reach * Reach || (D2 > .28f * .28f && Along < -.07f)) continue;
+            if (P.Team != Ball.LastTouchTeam && Speed > 8.f)
+            {
+                const float Lateral = .41f + .26f * Tactics::Ability(P.Profile.Interception);
+                if (D2 - Along * Along > (Lateral + Adjust) * (Lateral + Adjust)) continue;
+            }
+            const float Control = At + Tactics::ControlCost(P, Gap * -1.f, Path.Vel, false, false);
+            if (Control < Best.ControlSec) Best = {P.Index, Path.Pos, At, Control, false};
+        }
+    }
+}
+
 FControlRead FSimMatchWorld::ReadControl() const
 {
     using namespace Tactics;
@@ -105,6 +205,27 @@ FControlRead FSimMatchWorld::ReadControl() const
         }
         Advantage(R, .5f + .5f * std::tanh(Gap / Band));
         R.Contested = std::fabs(Gap) < Band * .70f;
+        // A close miss is priced behind the later playable claim in ForecastClaims.
+        // On a low pass the receiving foot has a wider capture radius than the
+        // conservative flight probe. A near receiver may settle before that rival
+        // even arrives. Keep the local contest and both pursuit points live.
+#ifdef YF_TRANSITION_REVIEW
+        if (TransitionReview >= 1)
+#endif
+        if (!High && R.Contested && R.Kind == EBallSituation::GroundPass && R.Advantage >= 0 &&
+            AI.Possession == Ball.LastTouchTeam && AI.Possession == 1 - R.Advantage)
+        {
+            const auto& Near = R.Claim[AI.Possession];
+            const auto& Rival = R.Claim[R.Advantage];
+            if (Near.ClosingOnly && Near.ContactSec < .25f && Near.ContactSec + .08f < Rival.ContactSec &&
+                CanMeetLowPass(Players[Near.Player], Ball, Water, LooseSnow, Rival.ContactSec))
+            {
+                R.NearReception = true;
+                const float Lead = Unit((Rival.ContactSec - Near.ContactSec - .08f) / Band);
+                const float Share = .61f + .12f * Lead;
+                Advantage(R, AI.Possession == 0 ? Share : 1.f - Share);
+            }
+        }
         if (H.Player >= 0 || V.Player >= 0)
         {
             R.Point = H.ControlSec < V.ControlSec ? H.Point : V.Point;
@@ -125,7 +246,14 @@ FControlRead FSimMatchWorld::ReadControl() const
         R.Kind = EBallSituation::KeeperHands;
         return R;
     }
-    if (!P.WindTicks && ExitsWhileSettling(Ball, P.SettleTime, Water, LooseSnow))
+    // Pressure may end after the settling timer has already expired. Before
+    // crediting a new team, check the next physics tick even in that case.
+    float Horizon = P.SettleTime;
+#ifdef YF_TRANSITION_REVIEW
+    if (TransitionReview >= 1)
+#endif
+    if (AI.Possession == 1 - T) Horizon = std::max(Horizon, 2.f * SimFixedDt);
+    if (!P.WindTicks && ExitsWhileSettling(Ball, Horizon, Water, LooseSnow))
     {
         // Preserve the actual foot, last touch and restart. No team has
         // acquired playable possession and the referee has not whistled yet.
@@ -143,7 +271,7 @@ FControlRead FSimMatchWorld::ReadControl() const
     for (int I = (1 - T) * 11; I < (2 - T) * 11; ++I)
     {
         const auto& O = Players[I];
-        if (O.bSentOff || O.StunTimer > .18f || O.WindTicks > 0 || O.TackleCooldown > .25f) continue;
+        if (O.Unavailable() || O.StunTimer > .18f || O.WindTicks > 0 || O.TackleCooldown > .25f) continue;
         const Vec3 D = Ball.Pos - O.Pos;
         if (Vec3::Dot2D(D, D) > 3.1f * 3.1f) continue;
         const bool Shield = BetweenBallAndTackler(P, O, Ball.Pos);
@@ -202,18 +330,30 @@ void FSimMatchWorld::ForecastClaims(FControlRead& R) const
     // A near miss does not beat a teammate who can actually meet the
     // moving ball later. If nobody gets there, aim to close the receiver
     // or the last playable point before the ball rolls out.
-    std::array<FBallClaim, 2> Late{};
+    std::array<FBallClaim, 2> Late{}, Low{}, Continuing{}, ContinuingLate{};
+    const bool SameFlight = !HistoricalReplay() && AI.Control.Kind==R.Kind && AI.Owner<0 &&
+        Ball.LastTouchPlayerIdx==AI.LastTouch && BallEventSerial()==AI.ControlEvent;
+    float PreviousMiss[2]={99.f,99.f};
+    uint32_t Tick=WorldStepCounter;
+    const bool ReadDrop = !HistoricalReplay() && R.Kind == EBallSituation::Aerial;
     float Closest[2] = {99.f, 99.f};
     for (int Step = 0; Step <= 54; ++Step)
     {
         if (Step > 0)
         {
-            const float H = Step < 13 ? 1.f / 30.f : 1.f / 15.f;
+            // Sample the same instants on successive reads. Sliding a sparse
+            // grid each frame moves an aerial interception from one player
+            // to another even when the trajectory has not changed.
+            const unsigned Span = Step<13 ? 2u : 4u;
+            const unsigned Ticks = HistoricalReplay() ? Span : Span - (Tick % Span);
+            Tick += Ticks;
+            const float H = float(Ticks)*SimFixedDt;
             At += H;
             AdvanceBall(Path, H, Water, LooseSnow);
         }
         const float First = std::min(R.Claim[0].ContactSec, R.Claim[1].ContactSec);
-        if (At > First + .38f || At > std::max(R.Claim[0].ControlSec, R.Claim[1].ControlSec) + .04f) break;
+        if (At > First + .38f || At > std::max(R.Claim[0].ControlSec, R.Claim[1].ControlSec) +
+                                          (ReadDrop ? .24f : .04f)) break;
         const bool Out = std::fabs(B.X) > PitchHalfX + BallRadius || std::fabs(B.Y) > PitchHalfY + BallRadius;
         if (Out) break;
         if (B.Z > 3.05f) continue;
@@ -224,12 +364,15 @@ void FSimMatchWorld::ForecastClaims(FControlRead& R) const
         for (int T = 0; T < 2; ++T)
         {
             auto& Best = R.Claim[T];
-            if (At > Best.ControlSec + .10f) continue;
             const float Dir = T ? -float(HomeAttackDir) : float(HomeAttackDir);
+            const bool CanSettle = ReadDrop && !High && V.Z < 0 && Best.High && B.Z < 1.23f &&
+                (std::fabs(B.X) < 33.f || std::fabs(B.Y) > 19.f ||
+                 (Best.Player >= 0 && T == Ball.LastTouchTeam && WaitForDrop(Players[Best.Player], B, Dir)));
+            if (At > Best.ControlSec + (CanSettle ? .24f : .10f)) continue;
             for (int I = T * 11; I < T * 11 + 11; ++I)
             {
                 const auto& P = Players[I];
-                if (P.bSentOff || (OffsideMask & (1u << I)) || P.WindTicks || P.SkillTimer > 0) continue;
+                if (P.Unavailable() || AvoidOffside(I) || P.WindTicks || P.SkillTimer > 0) continue;
                 const auto& A = P.Profile;
                 const bool Keeper = A.bIsGK;
                 const bool Box = B.X * Dir < -PitchHalfX + 16.5f && std::fabs(B.Y) < 20.16f;
@@ -241,6 +384,7 @@ void FSimMatchWorld::ForecastClaims(FControlRead& R) const
                 if (High)
                 {
                     const float Height =
+                        !HistoricalReplay() ? AirHeight(P, Hands) :
                         A.HeightM + (Hands ? .73f + .005f * A.GKReach : .55f + .0065f * A.Jumping);
                     if (B.Z > Height || P.AirLeapTimer > At || (V.Z > 2.3f && T == Ball.LastTouchTeam)) continue;
                 }
@@ -250,6 +394,7 @@ void FSimMatchWorld::ForecastClaims(FControlRead& R) const
                 if (Best.Player >= 0 && DistanceSq > Range * Range) continue;
                 float Reach = Hands ? (High ? 1.65f : 1.05f) : High ? 1.04f : .65f;
                 const float Skill = Ability(High ? A.Jumping : A.Interception);
+                if (High && !HistoricalReplay()) Reach = AirWidth(P, B.Z, Hands);
                 if (!High && Speed > 8.f && !Hands) Reach = .42f + .25f * Skill;
                 float ETA = Arrival(P, B, Reach);
                 const float Cool = Keeper ? std::max(P.RecoverTime, P.TouchCooldown) : P.TouchCooldown;
@@ -261,6 +406,11 @@ void FSimMatchWorld::ForecastClaims(FControlRead& R) const
                 {
                     if (Best.Player >= 0) continue;
                     const float Miss = Lag + .10f * At;
+                    if (SameFlight && I==AI.Control.Claim[T].Player && Miss<PreviousMiss[T])
+                    {
+                        PreviousMiss[T]=Miss;
+                        ContinuingLate[T]={I,B,Contact,Contact+.65f*Lag+ControlCost(P,D,V,High,Hands),High};
+                    }
                     if (Miss < Closest[T])
                     {
                         Closest[T] = Miss;
@@ -268,16 +418,57 @@ void FSimMatchWorld::ForecastClaims(FControlRead& R) const
                     }
                     continue;
                 }
-                if (Contact > Best.ControlSec) continue;
+                if (Contact > Best.ControlSec && !CanSettle) continue;
                 // A ball already past a trailing foot is not catchable.
                 if (Step == 0 && !High && Speed > 4.f && DistanceSq > .08f && Vec3::Dot2D(D, V) > .07f * Speed)
                     continue;
                 const float Control = Contact + ControlCost(P, D, V, High, Hands);
+                if (SameFlight && I==AI.Control.Claim[T].Player && Control<Continuing[T].ControlSec)
+                    Continuing[T]={I,B,Contact,Control,High};
+                if (CanSettle && !Keeper && I == Best.Player && Control < Low[T].ControlSec)
+                    Low[T] = {I, B, Contact, Control, false};
                 if (Control < Best.ControlSec) Best = {I, B, Contact, Control, High};
             }
         }
         if (Stopped) break;
     }
+    // Continue an existing run only inside the uncertainty of a close
+    // race. Both the point and actual time are those of the chosen player.
+    // Losing reach, a deflection or an imminent touch overrides the tie.
+    if (SameFlight)
+    {
+        for(int T=0;T<2;++T)
+        {
+            auto& Lead=R.Claim[T];
+            const auto& Old=Continuing[T];
+            const float Time=Unit((Lead.ContactSec-.14f)/.68f);
+            const float Tie=(Lead.High?.067f:.043f)*Time;
+            if (Lead.Player>=0 && Old.Player>=0 && Old.Player!=Lead.Player &&
+                Old.ControlSec<=Lead.ControlSec+Tie && Old.ContactSec<=Lead.ContactSec+Tie &&
+                Old.ContactSec>.14f &&
+                (Old.Point-Lead.Point).Len2D()<2.25f)
+                Lead=Old;
+            const auto& Miss=ContinuingLate[T];
+            if (Lead.Player<0 && Miss.Player>=0 && Miss.ContactSec>.22f &&
+                PreviousMiss[T]<Closest[T]+.075f)
+                Late[T]=Miss;
+        }
+    }
+    // Prefer a controllable falling ball if the opponent cannot meet it
+    // in the air. Compare both sides against the same unmodified forecast.
+    if (ReadDrop)
+    {
+        const auto First = R.Claim;
+        for (int T = 0; T < 2; ++T)
+        {
+            const auto& Drop = Low[T];
+            if (Drop.Player < 0 || Drop.Player != First[T].Player || !First[T].High) continue;
+            const auto& P = Players[Drop.Player];
+            const float Lead = .17f - .09f * Ability(P.Profile.FirstTouch);
+            if (First[1 - T].ContactSec > Drop.ContactSec + Lead) R.Claim[T] = Drop;
+        }
+    }
+    if (!HistoricalReplay()) ReadLastStride(R);
     const bool Reached[2] = {R.Claim[0].Player >= 0, R.Claim[1].Player >= 0};
     for (int T = 0; T < 2; ++T)
     {
@@ -317,26 +508,61 @@ void FSimMatchWorld::AssignContest(int Team)
     const float Chance = R.Share(Team);
     const float Depth = 3.1f + 1.7f * (1.f - Plan.Press) + 1.2f * (1.f - Chance);
     const bool ProtectGoal = Keeper && (Point - Goal).Len2D() < 20.f;
+    const bool Spill = !HistoricalReplay() && Ball.OwnerIdx < 0 && std::fabs(Point.X) > 35.f &&
+                       std::fabs(Point.Y) < 16.f && (R.Kind == EBallSituation::Rebound ||
+                       R.Kind == EBallSituation::Shot || R.Kind == EBallSituation::Loose);
+    // If our keeper comes for a contested spill that is running away
+    // from goal, screen the loose ball on the goal side. On a goal-bound
+    // drive or a scramble on the line keep the goal-line safety player.
+    const bool GuardSpill = Spill && ProtectGoal && R.Kind == EBallSituation::Rebound &&
+                            R.Contested && (Point - Goal).Len2D() > 3.2f &&
+                            Vec3::Dot2D(Ball.Vel, Back) < -.25f;
+    // A turnover or a restart can request a second-ball helper after the
+    // shape template was validated. Don't pull away its last covering pair.
+    int Covering=0, Central=0;
+    if (Config.bEnableTeamShapeTemplates)
+        for (int I=11*Team+1;I<11*Team+11;++I)
+        {
+            if (Players[I].Unavailable()) continue;
+            Covering+=IsRestDefenseOrder(AI.Orders[I],Goal,Dir);
+            Central+=CentreBack(Players[I]);
+        }
     float Best = 100.f;
     int Helper = -1;
     Vec3 Spot;
     for (int I = 11 * Team + 1; I < 11 * Team + 11; ++I)
     {
         const auto& P = Players[I];
-        if (I == First || I == R.Claim[Team].Player || P.bSentOff || P.StunTimer > .2f || P.WindTicks ||
+        if (I == First || I == R.Claim[Team].Player || P.Unavailable() || P.StunTimer > .2f || P.WindTicks ||
             I == Plan.Receiver ||
-            I == Ball.OwnerIdx || I == Plan.Presser || (OffsideMask & (1u << I)))
+            I == Ball.OwnerIdx || I == Plan.Presser || AvoidOffside(I))
             continue;
         if (Ball.OwnerIdx >= 0 && Players[Ball.OwnerIdx].Team != Team && Plan.Cover >= 0 && I != Plan.Cover)
             continue;
         for (float SignSide : {-1.f, 1.f})
         {
             Vec3 At = Point + Back * Depth + Side * (SignSide * 2.9f);
-            if (ProtectGoal)
+            if (ProtectGoal && !GuardSpill)
                 At = Goal + Vec3(Dir * 1.2f, SignSide * 1.85f, 0);
+            else if (Spill)
+            {
+                // Stay one playable touch off the first man. If attacking,
+                // arrive behind the rebound, if defending, guard the goal side.
+                const bool Forward = Point.X * Dir > 0;
+                const float DepthStep = Forward ? 1.7f + .82f * (1.f - Chance) : 1.35f;
+                At = Point + Back * DepthStep + Side * (SignSide * (Forward ? 1.92f : 1.55f));
+                // The kick has already left the foot. AvoidOffside above
+                // checks that release, even after a save. A retreating line
+                // cannot put an eligible runner offside retroactively.
+                if (Forward && R.Kind == EBallSituation::Loose)
+                    At.X = Dir * std::min(At.X * Dir, Plan.Line - .4f);
+            }
             else if (R.Kind == EBallSituation::Aerial && !R.Contested && Chance > .6f)
                 At = Point + Back * 3.2f + Side * (SignSide * 5.5f);
             At = Inside(At, 1.25f);
+            if (Config.bEnableTeamShapeTemplates && I!=Plan.Cover &&
+                Covering<=(Central>=3?3:2) && IsRestDefenseOrder(AI.Orders[I],Goal,Dir) &&
+                !IsRestDefenseOrder({At,ETask::SecondBall,.94f,-1},Goal,Dir)) continue;
             const float Pull = (AI.Orders[I].Target - At).Len2D();
             float Cost = Arrival(P, At) + .037f * Pull - .19f * Ability(P.Profile.Positioning) -
                          .035f * std::min(6.f, Space(*this, Team, At, .27f));
@@ -355,7 +581,7 @@ void FSimMatchWorld::AssignContest(int Team)
     {
         // The normal cover defender already protects the short diagonal
         // when his opponent still has the ball at his feet.
-        if (Helper != Plan.Cover) AI.Orders[Helper] = {Spot, ETask::SecondBall, .94f, -1};
+        if (Helper != Plan.Cover || Spill) AI.Orders[Helper] = {Spot, ETask::SecondBall, Spill ? 1.f : .94f, -1};
     }
 }
 

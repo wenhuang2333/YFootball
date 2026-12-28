@@ -1,5 +1,6 @@
 #include "Match3D/FootballGachaStageActor.h"
 #include "Match3D/MatchPoseMesh.h"
+#include "Match3D/MatchBodySet.h"
 #include "Data/YFootballGameInstance.h"
 #include "Camera/CameraActor.h"
 #include "Camera/CameraComponent.h"
@@ -1511,7 +1512,9 @@ void AFootballGachaStageActor::SetupCloseupForPlayer(int32 Idx)
 		if(!Pick.IsNone())
 		{
 			const FMatchLook* Look=FMatchLook::Find(P.Id,Idx,Pick);
-			const FString Suit=bActiveIsGK?TEXT("Keeper37Match_LOD0"):TEXT("Outfield37Match_LOD0");
+			const int32 BodySet=MatchBodySet::Active();
+            const FString Suit=FString::Printf(TEXT("%s%dMatch_LOD0"),
+                bActiveIsGK ? TEXT("Keeper") : TEXT("Outfield"),BodySet?BodySet:37);
 			auto* BodyMesh=LoadObject<USkeletalMesh>(nullptr,*FString::Printf(TEXT("/Game/MatchPlayers/Performance/%s.%s"),*Suit,*Suit));
 			if(Look && !Look->Portrait.IsEmpty() && BodyMesh)
 			{
@@ -1553,9 +1556,14 @@ void AFootballGachaStageActor::SetupCloseupForPlayer(int32 Idx)
 			ShowcasePortrait->SetComponentTickEnabled(false);
 			ShowcasePortrait->SetVisibility(true);
 			ShowcaseFace.BindPortrait(ShowcasePortrait);
-			UE_LOG(LogTemp,Display,TEXT("FiveStar gacha mesh=%s card=%d keys=%d"),*Pick.ToString(),P.Id,ShowcaseFace.EyeKeys.Num());
+			UE_LOG(LogTemp,Display,TEXT("FiveStar gacha mesh=%s card=%d keys=%d body=%s"),*Pick.ToString(),P.Id,ShowcaseFace.EyeKeys.Num(),*Skel->GetName());
 		}
-		const int32 KitIdx = ShowcasePlayerMesh->GetMaterialIndex(TEXT("Kit"));
+		const bool bDetailed=ShowcaseFace.EyeKeys.Contains(TEXT("FS_Exhale"));
+        // A broader highlight through the moving shot. Restore stock radii for every ordinary card.
+        CloseupKeyLight->SetSourceRadius(bDetailed?16.f:0.f);
+        CloseupFillLight->SetSourceRadius(bDetailed?22.f:0.f);
+        CloseupRimLight->SetSourceRadius(bDetailed?9.f:0.f);
+        const int32 KitIdx = ShowcasePlayerMesh->GetMaterialIndex(TEXT("Kit"));
 		if (KitIdx != INDEX_NONE)
 		{
 			PlayerUniformMID = ShowcasePlayerMesh->CreateDynamicMaterialInstance(KitIdx, ShowcasePlayerMesh->GetMaterial(KitIdx));
@@ -1779,7 +1787,8 @@ void AFootballGachaStageActor::UpdateCloseupTimeline(float LocalT)
 		View.Clock=LocalT;
 		ShowcaseFace.Evaluate(ShowcasePlayerMesh,View,0.f,0.f,77.f,97.f,false);
 		ShowcaseFace.Express(ShowcasePortrait,LocalT,.08f,.82f*FMath::SmoothStep(1.32f,2.24f,LocalT),
-			.37f*FMath::Sin(LocalT*1.93f),true);
+			-.25f*(1.f-FMath::SmoothStep(.43f,.62f,LocalT)),true,
+            -.23f*(1.f-FMath::SmoothStep(.28f,.58f,LocalT)));
 	}
 	ShowcasePlayerMesh->TickAnimation(0.f, false);
 	ShowcasePlayerMesh->RefreshBoneTransforms();
@@ -1808,7 +1817,22 @@ void AFootballGachaStageActor::UpdateCloseupTimeline(float LocalT)
 		FMath::Lerp(-130.f, -72.f, Enter) - FMath::Sin(Drift * PI) * 5.f,
 		FMath::Lerp(-410.f, -352.f, Enter),
 		FMath::Lerp(148.f, 132.f, Enter));
-	ApplyCameraPose(CamLoc, LookAt, FMath::Lerp(46.f, 42.f, Enter));
+	// Start on the player's eyes, then frame the open hand and the card.
+    // Retain the established card framing from one second onward and reserve the right for the UI.
+    if (LocalT<.96f && ShowcaseFace.EyeKeys.Contains(TEXT("FS_Exhale")) &&
+        ShowcasePlayerMesh->DoesSocketExist(TEXT("head")))
+    {
+        const FVector Head=ShowcasePlayerMesh->GetSocketLocation(TEXT("head"));
+        const FVector Eye=Head+FVector(-2.f,-7.f,4.2f);
+        const float Pass=FMath::SmoothStep(0.f,.76f,LocalT);
+        const FVector Close=Eye+FVector(FMath::Lerp(-62.f,-26.f,Pass),-132.f,1.4f);
+        const FVector Focus=Eye+FVector(-18.4f,2.f,-4.4f);
+        const float W=FMath::SmoothStep(.22f,.96f,LocalT);
+        ApplyCameraPose(FMath::Lerp(Close,CamLoc,W),FMath::Lerp(Focus,LookAt,W),
+            FMath::Lerp(31.f,FMath::Lerp(46.f,42.f,Enter),W));
+        return;
+    }
+    ApplyCameraPose(CamLoc, LookAt, FMath::Lerp(46.f, 42.f, Enter));
 }
 
 void AFootballGachaStageActor::ApplyCameraPose(const FVector& Loc, const FVector& LookAt, float FOV, const FVector& ShakeOffset)
@@ -1863,7 +1887,12 @@ void AFootballGachaStageActor::ReviewPortraits()
 		UpdateCloseupTimeline(Time);
 	};
 	if(PortraitFrame==55)Capture(TEXT("previous"));
-	if(PortraitFrame==60){SetupCloseupForPlayer(0);Seek(1.f);}
+	static const bool bInspect=FParse::Param(FCommandLine::Get(),TEXT("YFInspectGachaFaces"));
+    if(PortraitFrame==60){SetupCloseupForPlayer(0);Seek(bInspect?.17f:1.f);}
+    if(bInspect && PortraitFrame==69)Capture(TEXT("eyes"));
+    if(bInspect && PortraitFrame==70)Seek(.56f);
+    if(bInspect && PortraitFrame==78)Capture(TEXT("travel"));
+    if(bInspect && PortraitFrame==80)Seek(1.f);
 	if(PortraitFrame==95)Capture(TEXT("current"));
 	if(PortraitFrame==100)Seek(1.204f);
 	if(PortraitFrame==107)Capture(TEXT("blink"));
@@ -1898,15 +1927,21 @@ void AFootballGachaStageActor::ReviewPortraits()
 	}
 	if(PortraitFrame>=130)
 	{
-		const int32 N=(PortraitFrame-130)/6+1;
-		if(!Results.IsValidIndex(N))return;
-		if((PortraitFrame-130)%6==0)
-		{
-			SetupCloseupForPlayer(N);Seek(1.f);
-		}
-		if((PortraitFrame-130)%6==4)
-		{
-			const FString Label=ShowcaseFace.Style?ShowcaseFace.Style->Name.ToString():TEXT("ordinary");
+		const int32 Stride=bInspect?14:6;
+        const int32 N=(PortraitFrame-130)/Stride+1;
+        const int32 Step=(PortraitFrame-130)%Stride;
+        if(!Results.IsValidIndex(N))return;
+        if(Step==0)
+        {
+            SetupCloseupForPlayer(N);
+            Seek(bInspect?.17f:1.f);
+        }
+        if(bInspect && Step==6 && ShowcaseFace.Style)
+            Capture(TEXT("close_")+ShowcaseFace.Style->Name.ToString());
+        if(bInspect && Step==7)Seek(1.f);
+        if(Step==(bInspect?12:4))
+        {
+            const FString Label=ShowcaseFace.Style?ShowcaseFace.Style->Name.ToString():TEXT("ordinary");
 			UE_LOG(LogTemp,Display,TEXT("FiveStar stage %s visible=%d keys=%d"),*Label,ShowcasePortrait->IsVisible(),ShowcaseFace.EyeKeys.Num());
 			Capture(Label);
 		}

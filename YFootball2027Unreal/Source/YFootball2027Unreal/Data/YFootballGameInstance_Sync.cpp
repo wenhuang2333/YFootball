@@ -7,8 +7,10 @@
 #include "IImageWrapperModule.h"
 #include "Modules/ModuleManager.h"
 #include "Engine/Texture2D.h"
+#include "Engine/Engine.h"
 #include "TextureResource.h"
 #include "Misc/FileHelper.h"
+#include "HAL/FileManager.h"
 #include "Misc/Paths.h"
 #include "Misc/Guid.h"
 #include "Misc/CommandLine.h"
@@ -189,6 +191,7 @@ void UYFootballGameInstance::LoginPlayer(const FString& Username, const FString&
 			Self->SaveLocalClubCache();
 			Self->RefreshServerPools();
 			Self->RefreshServerEvents();
+            Self->RetryEventResults();
 			Self->OnAuthCompleted.Broadcast(true, Self->bClubSelected ? TEXT("登录成功，已同步俱乐部数据") : TEXT("登录成功，请选择联赛与俱乐部"));
 			Self->OnDataUpdated.Broadcast();
 			UE_LOG(LogYFootball, Log, TEXT("Login OK: user=%s rev=%d"), *Self->Backend.LoggedInUser, Self->ServerStateRevision);
@@ -241,6 +244,7 @@ void UYFootballGameInstance::RegisterPlayer(const FString& Username, const FStri
 			Self->Backend.SaveSessionMeta();
 			Self->RefreshServerPools();
 			Self->RefreshServerEvents();
+            Self->RetryEventResults();
 			Self->OnAuthCompleted.Broadcast(true, Self->bClubSelected ? TEXT("注册成功") : TEXT("注册成功，请选择五大联赛或中超俱乐部"));
 			Self->OnDataUpdated.Broadcast();
 		}));
@@ -257,6 +261,8 @@ void UYFootballGameInstance::LogoutPlayer()
 	ServerPools.Reset();
 	ServerEvents.Reset();
 	ServerCards.Reset();
+    EventSyncStatus.Reset();
+    InFlightReport.Reset();
 	EventStageProgress.Reset();
 	ConnState = bServerReachable ? EAuthConnState::UnauthenticatedOnline : EAuthConnState::UnauthenticatedOffline;
 	OnDataUpdated.Broadcast();
@@ -323,6 +329,7 @@ void UYFootballGameInstance::FetchPlayerStateFromServer()
 			Self->SaveLocalClubCache();
 			Self->RefreshServerPools();
 			Self->RefreshServerEvents();
+            Self->RetryEventResults();
 			Self->OnDataUpdated.Broadcast();
 		}));
 }
@@ -655,29 +662,204 @@ void UYFootballGameInstance::PullGachaAsync(const FString& PoolId, int32 PullCou
 		}));
 }
 
-void UYFootballGameInstance::SettleEventStageAsync(const FString& EventId, const FString& StageId, int32 GoalsFor, int32 GoalsAgainst, bool bCompleted)
+// A compact last result survives a club reload. The complete sheet stays
+// in MatchResults. No timeline, pose, or replay buffers are synced here.
+static FMatchSettlementReport ReadLastResult(const TSharedPtr<FJsonObject>& State)
 {
-	if (!IsOnline() || EventId.IsEmpty() || StageId.IsEmpty()) return;
-	TSharedPtr<FJsonObject> Body = MakeShared<FJsonObject>();
-	Body->SetStringField(TEXT("stage_id"), StageId);
-	Body->SetNumberField(TEXT("goals_for"), GoalsFor);
-	Body->SetNumberField(TEXT("goals_against"), GoalsAgainst);
-	Body->SetBoolField(TEXT("completed"), bCompleted);
-	Body->SetStringField(TEXT("idempotency_key"), FGuid::NewGuid().ToString(EGuidFormats::Digits));
+    FMatchSettlementReport Report;
+    const TSharedPtr<FJsonObject>* Last=nullptr;
+    if (!State->TryGetObjectField(TEXT("last_match"),Last)) return Report;
+    (*Last)->TryGetStringField(TEXT("id"),Report.MatchId);
+    (*Last)->TryGetStringField(TEXT("opponent"),Report.OpponentNameCN);
+    (*Last)->TryGetNumberField(TEXT("opponent_id"),Report.OpponentClubId);
+    (*Last)->TryGetBoolField(TEXT("event"),Report.bEventMatch);
+    (*Last)->TryGetNumberField(TEXT("goals_for"),Report.HomeGoals);
+    (*Last)->TryGetNumberField(TEXT("goals_against"),Report.AwayGoals);
+    (*Last)->TryGetNumberField(TEXT("kicks_for"),Report.HomeShootout);
+    (*Last)->TryGetNumberField(TEXT("kicks_against"),Report.AwayShootout);
+    (*Last)->TryGetNumberField(TEXT("shots_for"),Report.HomeShots);
+    (*Last)->TryGetNumberField(TEXT("shots_against"),Report.AwayShots);
+    double Number;
+    if ((*Last)->TryGetNumberField(TEXT("possession"),Number)) Report.HomePossessionPct=float(Number);
+    if ((*Last)->TryGetNumberField(TEXT("revenue"),Number)) Report.MatchRevenueEur=int64(Number);
+    (*Last)->TryGetBoolField(TEXT("quick"),Report.bWasQuickSim);
+    return Report;
+}
 
-	TWeakObjectPtr<UYFootballGameInstance> WeakSelf(this);
-	Backend.RequestJSON(TEXT("POST"), TEXT("/api/v1/events/") + EventId + TEXT("/settle"), Body, FYFHttpCallback::CreateLambda(
-		[WeakSelf](bool bOk, int32, TSharedPtr<FJsonObject> Obj)
-		{
-			if (!WeakSelf.IsValid() || !bOk || !Obj.IsValid()) return;
-			UYFootballGameInstance* Self = WeakSelf.Get();
-			double N = 0;
-			if (Obj->TryGetNumberField(TEXT("balance_eur"), N)) Self->BalanceEur = (int64)N;
-			if (Obj->TryGetNumberField(TEXT("revision"), N)) Self->ServerStateRevision = (int32)N;
-			Self->ParseEventProgress(Obj);
-			Self->SaveLocalClubCache();
-			Self->OnDataUpdated.Broadcast();
-		}));
+#if WITH_EDITOR
+bool UYFootballGameInstance::ReviewResultTransfer()
+{
+    // Transient fixture only. Empty account prevents any club cache or HTTP write.
+    auto* Trial=NewObject<UYFootballGameInstance>(GEngine);
+    Trial->UserClubNumericId=100;
+    Trial->OwnedPlayers.SetNum(2);
+    Trial->OwnedPlayers[0].Id=Trial->OwnedPlayers[1].Id=7;
+    auto& Game=Trial->LeagueFixtures.AddDefaulted_GetRef();
+    Game.HomeClubId=101; Game.AwayClubId=100;
+    Game.Round=Trial->CurrentRoundIndex+1;
+    const int Day=Trial->CalendarDayOfSeason;
+    const int Round=Trial->CurrentRoundIndex;
+    const int64 Balance=Trial->BalanceEur;
+    FMatchSettlementReport Report;
+    Report.MatchId=TEXT("review");
+    Report.HomeGoals=Report.AwayGoals=1;
+    if (Report.Outcome()!=0) return false;
+    Report.HomeShootout=3; Report.AwayShootout=4;
+    if (Report.Outcome()!=-1) return false;
+    Report.HomeShootout=4; Report.AwayShootout=3;
+    if (Report.Outcome()!=1) return false;
+    Report.OpponentClubId=101;
+    Report.bEventMatch=true;
+    TMap<int32,FYFLiveContribution> Rows;
+    Rows.Add(0,FYFLiveContribution{3.f,80,1,0});
+    Rows.Add(1,FYFLiveContribution{1.f,10,0,1});
+    Trial->ApplyMatchSettlement(Report,{},&Rows);
+    if (Game.bPlayed || Trial->TotalMatchesPlayed || Trial->BalanceEur!=Balance ||
+        Trial->CurrentRoundIndex!=Round || Trial->CalendarDayOfSeason!=Day) return false;
+    Report.bEventMatch=false;
+    Report.OpponentClubId=102;
+    Trial->ApplyMatchSettlement(Report,{},&Rows);
+    Trial->ApplyMatchSettlement(Report,{},&Rows);
+    if (Game.bPlayed || Trial->TotalMatchesWon!=1 || Trial->TotalMatchesPlayed!=1 ||
+        Trial->CurrentRoundIndex!=Round || Trial->CalendarDayOfSeason!=Day) return false;
+    const auto Snapshot=Trial->BuildClubStateJsonObj();
+    const auto Restored=ReadLastResult(Snapshot);
+    if (Restored.MatchId!=Report.MatchId || Restored.HomeGoals!=1 || Restored.AwayGoals!=1 ||
+        Restored.HomeShootout!=4 || Restored.AwayShootout!=3 || Restored.Outcome()!=1) return false;
+    const auto& Cards=Snapshot->GetArrayField(TEXT("owned_players"));
+    if (Cards.Num()!=2) return false;
+    FFootballPlayerCard A,B;
+    Trial->ApplyServerPlayerCard(Cards[0]->AsObject(),A);
+    Trial->ApplyServerPlayerCard(Cards[1]->AsObject(),B);
+    if (A.SeasonApps!=1 || B.SeasonApps!=1 || A.SeasonGoals!=1 || B.SeasonGoals ||
+        A.SeasonAssists || B.SeasonAssists!=1) return false;
+    Report.MatchId=TEXT("away");
+    Report.OpponentClubId=101;
+    Report.HomeShootout=Report.AwayShootout=-1;
+    Report.HomeGoals=2;
+    Trial->ApplyMatchSettlement(Report,{},&Rows);
+    return Game.bPlayed && Game.HomeGoals==1 && Game.AwayGoals==2 && Trial->CurrentRoundIndex==Round+1;
+}
+#endif
+
+FString UYFootballGameInstance::PendingResultFolder() const
+{
+    const auto Scope = Backend.LoggedInUser.IsEmpty() ? FString(TEXT("local")) :
+        FGuid::NewDeterministicGuid(Backend.LoggedInUser).ToString(EGuidFormats::Digits);
+    const auto Server = FGuid::NewDeterministicGuid(Backend.BaseUrl).ToString(EGuidFormats::Digits);
+    return FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("MatchResults"), Scope, TEXT("Pending"), Server);
+}
+
+void UYFootballGameInstance::RetryEventResults()
+{
+    const FString Folder = PendingResultFolder();
+    if (!InFlightReport.IsEmpty()) return;
+    auto& Files = IFileManager::Get();
+    TArray<FString> Pending;
+    Files.FindFiles(Pending, *FPaths::Combine(Folder,TEXT("*.json")), true, false);
+    if (Pending.IsEmpty())
+    {
+        TArray<FString> Rejected;
+        Files.FindFiles(Rejected, *FPaths::Combine(Folder,TEXT("Rejected"),TEXT("*.json")), true, false);
+        if (!Rejected.IsEmpty())
+            EventSyncStatus=FString::Printf(TEXT("有 %d 场活动被服务器拒绝，已保留赛报"),Rejected.Num());
+        return;
+    }
+    EventSyncStatus = TEXT("活动赛报已保存，联网后刷新重试");
+    if (!IsOnline() || Backend.AuthToken.IsEmpty() || Backend.LoggedInUser.IsEmpty()) return;
+    Pending.Sort([&](const FString& A, const FString& B) {
+        return Files.GetTimeStamp(*FPaths::Combine(Folder,A)) < Files.GetTimeStamp(*FPaths::Combine(Folder,B));
+    });
+    for (const auto& Name : Pending)
+    {
+        const FString Path = FPaths::Combine(Folder, Name);
+        FString Text, Id, EventId, StageId;
+        TSharedPtr<FJsonObject> Record;
+        int32 GF, GA;
+        if (!FFileHelper::LoadFileToString(Text,*Path) ||
+            !FJsonSerializer::Deserialize(TJsonReaderFactory<>::Create(Text), Record) || !Record ||
+            !Record->TryGetStringField(TEXT("id"),Id) || Id != FPaths::GetBaseFilename(Name) ||
+            !Record->TryGetStringField(TEXT("eventId"),EventId) || EventId.IsEmpty() ||
+            !Record->TryGetStringField(TEXT("stageId"),StageId) || StageId.IsEmpty() ||
+            !Record->TryGetNumberField(TEXT("homeGoals"),GF) || !Record->TryGetNumberField(TEXT("awayGoals"),GA))
+        {
+            EventSyncStatus = TEXT("活动赛报损坏，已保留原件");
+            continue;
+        }
+        auto Body = MakeShared<FJsonObject>();
+        Body->SetStringField(TEXT("stage_id"),StageId);
+        Body->SetNumberField(TEXT("goals_for"),GF);
+        Body->SetNumberField(TEXT("goals_against"),GA);
+        Body->SetBoolField(TEXT("completed"),true);
+        Body->SetStringField(TEXT("idempotency_key"),Id);
+        const TSharedPtr<FJsonObject>* Series = nullptr;
+        if (Record->TryGetObjectField(TEXT("shootout"),Series))
+        {
+            int32 Home, Away;
+            if (!(*Series)->TryGetNumberField(TEXT("home"),Home) || !(*Series)->TryGetNumberField(TEXT("away"),Away))
+            {
+                EventSyncStatus=TEXT("点球数据不完整，已保留原件");
+                continue;
+            }
+            auto Kicks = MakeShared<FJsonObject>();
+            Kicks->SetNumberField(TEXT("for"),Home);
+            Kicks->SetNumberField(TEXT("against"),Away);
+            Body->SetObjectField(TEXT("shootout"),Kicks);
+        }
+        EventSyncStatus = TEXT("正在提交活动赛报");
+        InFlightReport = Path;
+        TWeakObjectPtr<UYFootballGameInstance> WeakSelf(this);
+        Backend.RequestJSON(TEXT("POST"), TEXT("/api/v1/events/") + FGenericPlatformHttp::UrlEncode(EventId) + TEXT("/settle"),
+            Body, FYFHttpCallback::CreateLambda([WeakSelf, Folder, Path, Name, EventId, StageId](bool Ok, int32 Code, TSharedPtr<FJsonObject> Obj)
+        {
+            auto* Self = WeakSelf.Get();
+            if (!Self || Self->InFlightReport != Path) return;
+            Self->InFlightReport.Reset();
+            if (Self->PendingResultFolder()!=Folder || !Self->IsOnline()) return;
+            double Rev, Balance;
+            bool Passed = false;
+            FString Event, Stage;
+            if (!Ok || !Obj || !Obj->TryGetStringField(TEXT("event_id"),Event) || Event!=EventId ||
+                !Obj->TryGetStringField(TEXT("stage_id"),Stage) || Stage!=StageId ||
+                !Obj->TryGetBoolField(TEXT("passed"),Passed) || !Obj->TryGetNumberField(TEXT("revision"),Rev))
+            {
+                Self->EventSyncStatus = FString::Printf(TEXT("活动结算未确认（%d），刷新重试"), Code);
+                // A closed stage or a conflicting receipt cannot be solved by
+                // resending. Preserve the record, let later matches through.
+                if (Code==400 || Code==404 || Code==409)
+                {
+                    const auto Rejected=FPaths::Combine(Folder,TEXT("Rejected"));
+                    auto& Store=IFileManager::Get();
+                    if (Store.MakeDirectory(*Rejected,true) && Store.Move(*FPaths::Combine(Rejected,Name),*Path,false))
+                        Self->RetryEventResults();
+                }
+                Self->OnDataUpdated.Broadcast();
+                return;
+            }
+            if (Rev >= Self->ServerStateRevision)
+            {
+                Self->ServerStateRevision = int32(Rev);
+                if (Obj->TryGetNumberField(TEXT("balance_eur"),Balance)) Self->BalanceEur = int64(Balance);
+                const TSharedPtr<FJsonObject>* Progress = nullptr;
+                if (Obj->TryGetObjectField(TEXT("event_progress"),Progress))
+                {
+                    auto Events = MakeShared<FJsonObject>();
+                    Events->SetObjectField(EventId,*Progress);
+                    auto Summary = MakeShared<FJsonObject>();
+                    Summary->SetObjectField(TEXT("event_progress"),Events);
+                    Self->ParseEventProgress(Summary);
+                }
+                Self->SaveLocalClubCache();
+            }
+            const auto Archive = FPaths::Combine(FPaths::GetPath(FPaths::GetPath(Folder)),Name);
+            const bool Moved = IFileManager::Get().Move(*Archive,*Path,false);
+            Self->EventSyncStatus = !Moved ? TEXT("已结算，赛报待归档") :
+                Passed ? TEXT("活动关卡已通过") : TEXT("活动关卡未通过");
+            if (Moved) Self->RetryEventResults();
+            Self->OnDataUpdated.Broadcast();
+        }));
+        return;
+    }
 }
 
 void UYFootballGameInstance::ApplyServerPlayerCard(const TSharedPtr<FJsonObject>& Obj, FFootballPlayerCard& C)
@@ -708,6 +890,9 @@ void UYFootballGameInstance::ApplyServerPlayerCard(const TSharedPtr<FJsonObject>
 	Obj->TryGetStringField(TEXT("card_file"), C.CardFile);
 	Obj->TryGetStringField(TEXT("art_url"), C.ArtUrl);
 	if (Obj->TryGetNumberField(TEXT("energy"), N)) C.Energy = (float)N;
+	if (Obj->TryGetNumberField(TEXT("season_apps"), N)) C.SeasonApps = FMath::Max(0,int32(N));
+	if (Obj->TryGetNumberField(TEXT("season_assists"), N)) C.SeasonAssists = FMath::Max(0,int32(N));
+	if (Obj->TryGetNumberField(TEXT("season_goals"), N)) C.SeasonGoals = FMath::Max(0,int32(N));
 	if (Obj->TryGetNumberField(TEXT("level"), N)) C.Level = (int32)N;
 	if (Obj->TryGetNumberField(TEXT("fame"), N)) C.Fame = (int32)N;
 	if (Obj->TryGetNumberField(TEXT("market_value_eur"), N)) C.MarketValueEur = (int64)N;
@@ -813,6 +998,25 @@ TSharedPtr<FJsonObject> UYFootballGameInstance::BuildClubStateJsonObj() const
 	O->SetNumberField(TEXT("total_spent_eur"), (double)TotalSpentEur);
 	O->SetNumberField(TEXT("total_players_acquired"), TotalPlayersAcquired);
 	O->SetNumberField(TEXT("total_matches_played"), TotalMatchesPlayed);
+    if (!LastMatchReport.MatchId.IsEmpty())
+    {
+        const auto& R=LastMatchReport;
+        auto Last=MakeShared<FJsonObject>();
+        Last->SetStringField(TEXT("id"),R.MatchId);
+        Last->SetStringField(TEXT("opponent"),R.OpponentNameCN);
+        Last->SetNumberField(TEXT("opponent_id"),R.OpponentClubId);
+        Last->SetBoolField(TEXT("event"),R.bEventMatch);
+        Last->SetNumberField(TEXT("goals_for"),R.HomeGoals);
+        Last->SetNumberField(TEXT("goals_against"),R.AwayGoals);
+        Last->SetNumberField(TEXT("kicks_for"),R.HomeShootout);
+        Last->SetNumberField(TEXT("kicks_against"),R.AwayShootout);
+        Last->SetNumberField(TEXT("shots_for"),R.HomeShots);
+        Last->SetNumberField(TEXT("shots_against"),R.AwayShots);
+        Last->SetNumberField(TEXT("possession"),R.HomePossessionPct);
+        Last->SetNumberField(TEXT("revenue"),double(R.MatchRevenueEur));
+        Last->SetBoolField(TEXT("quick"),R.bWasQuickSim);
+        O->SetObjectField(TEXT("last_match"),Last);
+    }
 	O->SetNumberField(TEXT("total_matches_won"), TotalMatchesWon);
 	O->SetNumberField(TEXT("total_matches_drawn"), TotalMatchesDrawn);
 	O->SetNumberField(TEXT("total_matches_lost"), TotalMatchesLost);
@@ -843,6 +1047,10 @@ TSharedPtr<FJsonObject> UYFootballGameInstance::BuildClubStateJsonObj() const
 	{
 		TSharedPtr<FJsonObject> PO = MakeShared<FJsonObject>();
 		PO->SetNumberField(TEXT("id"), P.Id);
+		PO->SetNumberField(TEXT("shirt_number"), ShirtNumber(OwnedArr.Num()));
+		PO->SetNumberField(TEXT("season_apps"), P.SeasonApps);
+		PO->SetNumberField(TEXT("season_assists"), P.SeasonAssists);
+		PO->SetNumberField(TEXT("season_goals"), P.SeasonGoals);
 		PO->SetStringField(TEXT("server_card_id"), P.ServerCardId);
 		PO->SetStringField(TEXT("name_cn"), P.NameCN);
 		PO->SetStringField(TEXT("name_en"), P.NameEN);
@@ -903,6 +1111,7 @@ TSharedPtr<FJsonObject> UYFootballGameInstance::BuildClubStateJsonObj() const
 	TArray<TSharedPtr<FJsonValue>> BenchArr;
 	for (int32 Idx : BenchIndices) BenchArr.Add(MakeShared<FJsonValueNumber>(Idx));
 	O->SetArrayField(TEXT("bench_indices"), BenchArr);
+    O->SetBoolField(TEXT("preserve_bench_vacancies"),bPreserveBenchVacancies);
 
 	TArray<TSharedPtr<FJsonValue>> SlotArr;
 	for (const auto& S : SquadSlots)
@@ -941,7 +1150,8 @@ FString UYFootballGameInstance::SerializeClubStateJson() const
 void UYFootballGameInstance::ApplyClubStateJsonObj(const TSharedPtr<FJsonObject>& O)
 {
 	if (!O.IsValid()) return;
-	const int32 PreviousYear = SeasonYear, PreviousDay = CalendarDayOfSeason;
+	LastMatchReport=ReadLastResult(O);
+    const int32 PreviousYear = SeasonYear, PreviousDay = CalendarDayOfSeason;
 	const ESeasonWeather PreviousWeather = CurrentWeather;
 	O->TryGetStringField(TEXT("user_club_name_cn"), UserClubNameCN);
 	O->TryGetBoolField(TEXT("club_selected"), bClubSelected);
@@ -1006,12 +1216,17 @@ void UYFootballGameInstance::ApplyClubStateJsonObj(const TSharedPtr<FJsonObject>
 	if (O->TryGetArrayField(TEXT("owned_players"), OArr) && OArr->Num() >= 11)
 	{
 		OwnedPlayers.Reset();
+		ShirtNumbers.Reset();
 		for (const auto& V : *OArr)
 		{
 			const auto PO = V->AsObject();
 			if (!PO.IsValid()) continue;
 			FFootballPlayerCard C;
 			ApplyServerPlayerCard(PO, C);
+			double Shirt = 0;
+			const bool ValidShirt = PO->TryGetNumberField(TEXT("shirt_number"), Shirt) &&
+				Shirt >= 1 && Shirt <= 99 && Shirt == int32(Shirt);
+			ShirtNumbers.Add(ValidShirt ? int32(Shirt) : 0);
 			OwnedPlayers.Add(C);
 		}
 	}
@@ -1023,7 +1238,9 @@ void UYFootballGameInstance::ApplyClubStateJsonObj(const TSharedPtr<FJsonObject>
 	}
 	else if (StartingXI.Num() != 11) AutoPickBestLineup();
 
-	const TArray<TSharedPtr<FJsonValue>>* BenchArr = nullptr;
+	bPreserveBenchVacancies=false;
+    O->TryGetBoolField(TEXT("preserve_bench_vacancies"),bPreserveBenchVacancies);
+    const TArray<TSharedPtr<FJsonValue>>* BenchArr = nullptr;
 	if (O->TryGetArrayField(TEXT("bench_indices"), BenchArr))
 	{
 		BenchIndices.Reset();
@@ -1135,6 +1352,7 @@ bool UYFootballGameInstance::ReleasePlayer(int32 OwnedPlayerIdx, FString& OutMsg
 	const FFootballPlayerCard P = OwnedPlayers[OwnedPlayerIdx];
 	const int64 Refund = FMath::Max<int64>(800, P.MarketValueEur * 8 / 100);
 	OwnedPlayers.RemoveAt(OwnedPlayerIdx);
+	if (ShirtNumbers.IsValidIndex(OwnedPlayerIdx)) ShirtNumbers.RemoveAt(OwnedPlayerIdx);
 	for (auto& P0 : BeforeEdit)
 	{
 		if (P0.OwnedIndex == OwnedPlayerIdx) P0.OwnedIndex = INDEX_NONE;
@@ -1314,7 +1532,7 @@ void UYFootballGameInstance::SimulateOtherFixturesForRound(int32 RoundIdx)
 {
 	for (FLeagueFixture& F : LeagueFixtures)
 	{
-		if (F.bPlayed || F.Round != RoundIdx + 1 || F.HomeClubId == 1 || F.AwayClubId == 1) continue;
+		if (F.bPlayed || F.Round != RoundIdx + 1 || F.HomeClubId == UserClubNumericId || F.AwayClubId == UserClubNumericId) continue;
 		const int32 HG = FMath::RandRange(0, 3);
 		const int32 AG = FMath::RandRange(0, 3);
 		F.bPlayed = true;

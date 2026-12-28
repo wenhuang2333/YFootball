@@ -1,10 +1,66 @@
 #pragma once
 
 #include <algorithm>
-#include "SimCore/SimMatchCore.h"
+#include "SimCore/WhistleMotion.h"
 
 namespace YSim
 {
+// Physical board and caption use the same visible seconds. A substitution
+// takes priority. Resume the remaining added-time message after the change,
+// even if the world signal has expired behind a blackout or a replay.
+struct FBoardPresentation
+{
+    int Period=0, Minutes=0;
+    uint32_t LastCue=0;
+    double Shown=0., Duration=0.;
+    bool Interrupted=false;
+    void Update(Laws::Official& Visible,int Half,bool Ended,bool Hidden,float Dt,
+                int Out,int In,float SubAge,float SubLeft)
+    {
+        using S=Laws::Signal;
+        if (Ended || Period!=Half) { *this={}; Period=Half; }
+        if (Ended) return;
+        const bool Added=Visible.Gesture==S::Board && !Visible.BoardOut && Visible.BoardIn>0;
+        if (Added && (Visible.Cue!=LastCue || Visible.BoardIn!=Minutes))
+        {
+            LastCue=Visible.Cue;
+            Minutes=Visible.BoardIn;
+            Duration=std::max(1.,(Visible.Hold+Visible.Age)/60.);
+            Shown=0.; Interrupted=false;
+        }
+        if (Hidden) return;
+        if (Out>0 && In>0 && SubLeft>0.f)
+        {
+            if (Duration>Shown) Interrupted=true;
+            Visible.Gesture=S::Board;
+            Visible.Cue=0x50000000u+100u*uint32_t(Out)+uint32_t(In);
+            Visible.BoardOut=Out; Visible.BoardIn=In;
+            Visible.Age=int(60.f*SubAge+.5f);
+            Visible.Hold=std::max(1,int(60.f*SubLeft+.5f));
+            Visible.Yaw=-1.57079633f;
+            return;
+        }
+        if (Duration<=Shown)
+        {
+            if (Added) Visible.Gesture=S::None;
+            return;
+        }
+        if (Interrupted)
+        {
+            // If the switch cut off the last few digits, give them enough
+            // time to be read once the substitution is finished.
+            Duration=std::max(Duration,Shown+1.55);
+            Interrupted=false;
+        }
+        Visible.Gesture=S::Board;
+        Visible.Cue=LastCue; Visible.BoardOut=0; Visible.BoardIn=Minutes;
+        Visible.Age=int(Shown*60.);
+        Visible.Hold=std::max(1,int((Duration-Shown)*60.+.5));
+        Visible.Yaw=-1.57079633f;
+        Shown+=std::clamp(double(Dt),0.,.1);
+    }
+};
+
 // These copies only drive the display. The match, timeline, result, and the
 // inputs to the next period stay exactly as they were at the referee's signal.
 struct FPeriodPresentation
@@ -28,7 +84,7 @@ struct FPeriodPresentation
     void Update(const FSimMatchWorld& W,float Dt,Vec3 Tunnel)
     {
         const bool Final=W.Phase==EMatchPhase::FullTime;
-        if ((!Final && W.Phase!=EMatchPhase::HalfTime) || W.Clock().Whistle==EPeriodWhistle::None)
+        if ((!Final && W.Phase!=EMatchPhase::HalfTime) || (!W.Ref.Abandoned && W.Clock().Whistle==EPeriodWhistle::None))
         {
             Period=0; Age=0;
             return;
@@ -41,14 +97,7 @@ struct FPeriodPresentation
             Flight.Ball=W.Ball;
             Flight.Ball.OwnerIdx=-1;
             Flight.Steps=0;
-            for (auto& A:Actors)
-            {
-                A.AnimState=EActionAnim::Idle;
-                A.WindTicks=A.StrikeType=A.WindLength=0;
-                A.SkillTimer=A.AnimTimer=A.HoldTime=A.StunTimer=A.AirLeapTimer=0;
-                A.SettleTime=A.BraceTime=A.RecoverTime=A.ImpactLoad=0;
-                A.InRestartWall=A.bInCornerBoxReady=false;
-            }
+            for (auto& A:Actors) AfterWhistle::Dismiss(W,A,Final,Tunnel);
             return;
         }
         const double Last=Age;
@@ -70,41 +119,13 @@ struct FPeriodPresentation
                 if (B.Pos.Z<=BallRadius) { B.Pos.Z=BallRadius; B.Vel.Z=0; }
                 B.Spin=B.Spin*std::exp(-3.f*Step);
             }
+            std::array<Vec3,22> Group;
+            for (const auto& A:Actors)
+                Group[A.Index]=A.Unavailable()?Vec3(200,0,0):A.Pos;
             for (auto& A:Actors)
             {
-                if (A.bSentOff) continue;
-                const int I=A.Index;
-                const float Time=float(T)-.065f*((I*7)%6);
-                if (Time<0) continue;
-                const bool Fans=Final && I%3!=0;
-                const float Turn=std::clamp((Time-.35f)*1.3f,0.f,1.f);
-                const float Side=A.Pos.Y>=0 ? 1.f : -1.f;
-                const Vec3 Goal=Fans?Vec3(A.Pos.X,Side*42,0):Tunnel+Vec3(float(I%5)-2,0,0);
-                const Vec3 Forward=(Goal-A.Pos).Norm2D();
-                const float Yaw=std::atan2(Forward.Y,Forward.X);
-                const float Delta=std::remainder(Yaw-A.FacingYawRad,6.28318531f);
-                A.FacingYawRad+=std::clamp(Delta,-2.8f*Step,2.8f*Step)*Turn;
-                const float Start=.82f+.16f*(I%7);
-                const float Pace=(Fans?.62f:1.03f)+.083f*(I%5);
-                float Speed=Pace*std::clamp((Time-Start)*2.f,0.f,1.f);
-                if (Fans) Speed*=std::clamp((2.45f-Time)*2.f,0.f,1.f);
-                if (I%9==0) Speed=0;
-                Vec3 Walk=Forward*Speed;
-                // Allow the two teams to disperse without walking through each other.
-                for (const auto& Other:Actors)
-                {
-                    if (Other.Index==I || Other.bSentOff) continue;
-                    const Vec3 D=A.Pos-Other.Pos;
-                    if (D.Len2D()<.98f) Walk+=D.Norm2D()*((.98f-D.Len2D())*2.1f);
-                }
-                A.Vel+=(Walk-A.Vel)*(1.f-std::exp(-5.1f*Step));
-                A.Pos+=A.Vel*Step;
-                A.Pos.X=std::clamp(A.Pos.X,-PitchHalfX-1.3f,PitchHalfX+1.3f);
-                A.Pos.Y=std::clamp(A.Pos.Y,-PitchHalfY-1.3f,PitchHalfY+1.3f);
-                A.Pos.Z=std::max(0.f,A.Pos.Z-3.4f*Step);
-                A.StridePhase+=A.Vel.Len2D()*Step*2.25f;
-                A.AnimState=A.Vel.Len2D()>.3f?EActionAnim::Jog:EActionAnim::Idle;
-                A.Relaxed=std::clamp(Time*1.6f,0.f,1.f)*(Fans?.12f:.44f+.11f*(I%5));
+                if (A.Care.Outside() || (A.bSentOff && !W.ShowingDismissal(A.Index))) continue;
+                AfterWhistle::Depart(A,float(T),Step,Tunnel,Group);
             }
         }
         // The background under the panel is stationary, including the feet.

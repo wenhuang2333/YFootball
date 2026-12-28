@@ -1,13 +1,16 @@
 #pragma once
-
+#include <memory>
 #include "CoreMinimal.h"
 #include "GameFramework/Actor.h"
 #include "SimCore/PeriodPresentation.h"
+#include "SimCore/MatchTracking.h"
+#include "SimCore/PolicyValue.h"
 #include "SimCore/TrainingDrillCore.h"
 #include "Data/FootballTypes.h"
 #include "Data/LineupChemistry.h"
+#include "PlayerContactStage.h"
+#include "Match3D/MatchStrip.h"
 #include "FootballMatchManager.generated.h"
-
 class AFootballPitchActor;
 class AFootballBallActor;
 class AFootballPlayerActor;
@@ -24,7 +27,8 @@ enum class EAppViewMode : uint8
 	Live3DMatch     = 2, // Full real-time 60Hz 11v11 match (Human-vs-AI or Coach-Sim)
 	GachaShowcase   = 3, // Cinematic 3D ball-draw & player card reveal stage
 	TrainingPenalty = 4, // Isolated 3D Penalty Drill sandbox
-	TrainingCorner  = 5  // Isolated 3D Corner Drill sandbox
+	TrainingCorner  = 5, // Isolated 3D Corner Drill sandbox
+	VenueTour       = 6
 };
 
 UENUM(BlueprintType)
@@ -38,6 +42,7 @@ enum class ESubFadePhase : uint8
 
 struct FSubBannerDisplay
 {
+    int32 OutNumber=0, InNumber=0;
 	FString OutName;
 	FString InName;
 	int32 Minute = 0;
@@ -136,13 +141,18 @@ public:
     uint32 RenderedStrike[22]{};
     uint32 RenderedSkill[22]{};
 	AFootballMatchManager();
+	virtual ~AFootballMatchManager() override;
 	virtual void BeginPlay() override;
+    virtual void EndPlay(const EEndPlayReason::Type Reason) override;
 	virtual void Tick(float DeltaTime) override;
 
 	// ---- Mode Switching ----
 	void EnterHubMode();
+    bool EnterTour(bool Academy);
+    void ExitTour();
+    TSharedPtr<struct FVenueTour> GetTour() const { return Tour; }
 	void EnterAcademy3DMode();
-	void StartLiveMatch(bool bHumanControlsHome, bool ExtraTimeIfDraw = false);
+	void StartLiveMatch(bool bHumanControlsHome, bool ExtraTimeIfDraw = false, bool ShootoutIfDraw = false, bool ExtraTimeSubstitution = false);
 	void StartTrainingAttackMatch(
 		const TArray<FFootballPlayerCard>& OppXI,
 		const TArray<FSquadSlotConfig>& OppSlots,
@@ -193,8 +203,29 @@ public:
 	AFootballGachaStageActor* GetGachaStage() const { return GachaStageActor; }
 	void TogglePause();
 	void SetPaused(bool bPaused);
+    const struct FReviewGraphic* ReviewGraphic() const;
+    bool ShowingReview() const;
+    void SkipReview();
+    void SetReviewView(int32 Role); // -1 broadcast, 0 referee, 1/2 assistants, 3 fourth
+    void HoldReview();
+    void RepeatReview();
+    void NudgeReview(int32 Direction);
+    bool ShowReplays() const { return ReplaysEnabled; }
+    void ToggleReplays();
+    bool IsEventFixture() const { return !FieldEventId.IsEmpty(); }
+    bool ReportNeedsRetry() const { return bFieldWriteFailed; }
+    bool KeyReplaysOnly() const { return bKeyReplaysOnly; }
+    void CycleReplayMode()
+    {
+        if (ReplaysEnabled && !bKeyReplaysOnly) bKeyReplaysOnly=true;
+        else { bKeyReplaysOnly=false; ToggleReplays(); }
+    }
 	void CycleCameraMode();
 	void SetCameraMode(int32 Mode);
+    void SetTrackSlot(bool Enabled);
+    bool IsTrackingSlot() const { return CameraTarget.BySlot; }
+    const FString& GetTrackingNotice() const { return TrackingNotice; }
+    int32 ShirtAt(int32 Index) const { return Index>=0 && Index<22?MatchNumbers[Index]:0; }
 	void ToggleControlModeInMatch();
 	void SetMatchDifficulty(EAIDifficulty NewDiff);
 
@@ -205,9 +236,10 @@ public:
     void SetLiveFormation(EFormationPreset Preset);
     EFormationPreset GetLiveFormation() const { return LiveFormation; }
     FClubTactics& GetLiveTactics() { return LiveTactics; }
+    bool SelectShootoutTaker(int32 PlayerId);
     void ResumeSecondHalfWithFade();
 	bool WaitingForPeriodPanel() const { return PeriodPresentation.Waiting(); }
-    float GetSubFadeAlpha() const { return PeriodPresentation.Active() ? PeriodPresentation.Fade() : SimWorld.Blackout(); }
+    float GetSubFadeAlpha() const;
 	bool IsSubTransitionActive() const { return GetSubFadeAlpha()>0.f; }
 	bool GetActiveSubBanner(FSubBannerDisplay& OutBanner) const;
 	int32 GetSubBannerQueueCount() const { return SubBannerQueue.Num(); }
@@ -229,9 +261,15 @@ public:
 
 	// Human input push from PlayerController
 	void SetHumanInput(const YSim::FPlayerInputCmd& Cmd);
+    void DiscardMatchInput() { PendingHumanCmd={}; SimWorld.DiscardBufferedInput(); }
 
 	// Accessors for Match HUD
 	EAppViewMode GetViewMode() const { return CurrentMode; }
+    bool IsManchesterView() const
+    {
+        return !VenueLevel && PresentedGround.IsEmpty() && CurrentMode!=EAppViewMode::GachaShowcase
+            && (CurrentMode!=EAppViewMode::Live3DMatch || FixtureVenue==TEXT("old_trafford"));
+    }
 	bool IsMatchPaused() const { return bMatchPaused; }
 	int32 GetCameraMode() const { return CameraMode; }
 	const YSim::FSimMatchWorld& GetSimWorld() const { return SimWorld; }
@@ -246,7 +284,7 @@ public:
 	int32 GetHomeClubOVR() const { return HomeClubOVR; }
 	int32 GetAwayClubOVR() const { return AwayClubOVR; }
 	int32 GetActiveOpponentId() const { return ActiveOpponentId; }
-	int64 EstimateLiveMatchTicketRev() const { return CachedTicketRevEur; }
+	int64 EstimateLiveMatchTicketRev() const { return FieldEventId.IsEmpty() && !SimWorld.Ref.Abandoned ? CachedTicketRevEur : 0; }
 	int64 EstimateLiveMatchResultBonus() const;
 	float GetCachedSpiritBonusMul() const { return CachedSpiritBonusMul; }
 	void PrepareMatchMetadata(int32 OpponentId);
@@ -254,9 +292,18 @@ public:
 	static const FVector AcademyWorldOffset;
 
 private:
-	void EnsureSceneActorsSpawned();
+	friend struct FVenueTour;
+    TSharedPtr<struct FVenueTour> Tour;
+    void EnsureSceneActorsSpawned();
 	void UpdateCamera(float DeltaTime);
-	void ApplyPendingSubsAndSyncActors();
+	void RefreshCoachBench();
+    void ApplyPendingSubsAndSyncActors();
+    void SyncFieldActors(float DeltaTime);
+    FName AnnouncerChannel=NAME_None;
+    TWeakObjectPtr<class UAudioComponent> WhistleSource;
+    FTimerHandle WhistleTimer;
+    void PlayMatchWhistle(int32 Blows=1);
+    void ClearMatchSignals();
 	void StepSubTransitionAndBanners(float DeltaTime);
 	void RefreshFinancePreviewCache();
 	void TickTrainingPenalty(float DeltaTime);
@@ -264,6 +311,9 @@ private:
 	void EnsurePlayerActorCount(int32 Count);
 	void ApplyPenaltyActorsForCurrentTurn();
 	YSim::FSimPlayerProfile CardToSimProfile(const FFootballPlayerCard& Card) const;
+	void ClearMatchPolicy();
+	void ConfigureSimPolicy(YSim::FSimMatchConfig& Cfg);
+	void LogPolicyMatchSummary(const TCHAR* Reason);
 
 	FPenaltyDrillRuntime PenaltyDrill;
 	FCornerDrillRuntime CornerDrill;
@@ -272,11 +322,29 @@ private:
 	EAppViewMode CurrentMode = EAppViewMode::HubStadiumVista;
 	bool bMatchPaused = false;
 	bool bMatchSettlementCommitted = false;
+    FString FieldMatchId, FieldEventId, FieldStageId, FieldAccount;
+    bool bFieldReportSaved = false, bFieldReportAttempted = false, bFieldWriteFailed = false;
+    TArray<int32> KickoffOwned;
+    double AnnouncerDeadline = 0.;
     YSim::FPeriodPresentation PeriodPresentation;
+    YSim::FBoardPresentation BoardPresentation;
 	bool bTrainingSandbox = false;
 	int32 CameraMode = 0;
+    YSim::FMatchTracking CameraTarget;
+    FString TrackingNotice;
+    float TrackingNoticeLeft=0.f;
+    void FollowAppearance(float DeltaTime);
     int32 LastCamera = -1, LastCut = -1;
     bool PenaltyCamera = false;
+    bool ReplaysEnabled=true, bKeyReplaysOnly=false;
+    TSharedPtr<struct FFieldBroadcast> Broadcast;
+    void RecordBroadcast();
+    bool PresentBroadcast(float DeltaSeconds);
+    void ReleaseBroadcast();
+    void ReleaseFieldCast();
+    bool SaveFieldResult(bool bDiagnostic);
+    void ResetFieldSession();
+    bool CastReleased=false;
     float HubOrbitAngle = -22.f;
 	float HubOrbitDist = 15200.f;
 	float HubOrbitHeight = 6800.f;
@@ -301,8 +369,18 @@ private:
     int NetReviewFrame=0;
     void ReviewGoals();
     void ReviewMatch46();
+    void ReviewReuse60();
+    void ReviewShirts();
+    int32 ReuseRound60=-1, ReuseTick60=0, ReuseHub60=0;
+    double ReuseGC60=0.;
+    TArray<TWeakObjectPtr<AActor>> PreviousCast60;
+    void ReviewOfficials(int Frame);
+    void ReviewFieldBroadcast();
     int Match46Frame = 0;
     double Match46Start = 0;
+    // Offline cadence experiment only. Never persist thread scheduling to config.
+    int PacingWindow60 = -1, PacingOriginal60 = -1;
+    void RestorePacing60();
     bool bTraceTactics = false;
     float TacticSampleAge = 0;
 #endif
@@ -325,11 +403,24 @@ private:
 	UPROPERTY() TObjectPtr<AFootballPitchActor> PitchActor;
 	UPROPERTY() TObjectPtr<AFootballBallActor> BallActor;
 	UPROPERTY() TArray<TObjectPtr<AFootballPlayerActor>> PlayerActors;
-    // The official is a separate presentation-only actor, never a player or a simulation participant.
-    UPROPERTY() TObjectPtr<AFootballPlayerActor> FieldOfficial;
-    int32 PresentedSequence=-1;
-    FVector OfficialVelocity=FVector::ZeroVector,SignalTarget=FVector::ZeroVector;
-    float OfficialHold=0.f;
+    // The match officials never occupy one of the 22 roster slots.
+    int32 MatchNumbers[22]{};
+    TSet<int32> UsedNumbers[2];
+    FMatchStrip Strips[2];
+    FString MatchLabels[22];
+    TMap<int32,TPair<int32,FString>> RegisteredShirts;
+    TArray<FString> VisitingShirts;
+    void SelectStrips(const UYFootballGameInstance& GI,const FFootballClubInfo& Home,const FFootballClubInfo& Away,bool Training);
+    void RegisterShirts(const UYFootballGameInstance& GI,const TArray<FFootballPlayerCard>& Home,
+        const TArray<FFootballPlayerCard>& Away,const TArray<FFootballPlayerCard>& AwayBench);
+    void DressSlot(int32 Slot);
+    int32 TakeShirtNumber(int32 Slot,int32 Bench=INDEX_NONE);
+    void FitMatchNumbers();
+    void PrepareDrillShirts(const TArray<FFootballPlayerCard>& User,const TArray<FFootballPlayerCard>& Other);
+    UPROPERTY() TArray<TObjectPtr<AFootballPlayerActor>> MatchOfficials;
+    bool bOfficialsReady=false;
+    uint32 LastDecisionStep=0, LastWhistleCue=0;
+    int32 DecisionsPresented=0;
     YSim::EMatchPhase OfficialPhase=YSim::EMatchPhase::FullTime;
     void PresentOfficial(float DeltaSeconds);
 	UPROPERTY() TObjectPtr<AYouthAcademyActor> AcademyActor;
@@ -351,7 +442,20 @@ private:
 
     // UHT emits 16-bit reflected member offsets. Keep these large, native-only
     // worlds after all UPROPERTY fields, including editor-only venue references.
+    // Policy lifetime strictly exceeds SimWorld (destroyed in reverse order).
+    std::unique_ptr<YSim::PolicyModelLoader::FPolicyModel> PolicyModel;
+    std::unique_ptr<YSim::PolicyValue::FHybridModelPolicy> HybridPolicy;
+    std::unique_ptr<YSim::PolicyValue::FAnalyticValuePolicy> AnalyticPolicy;
+    FString LoadedPolicyKind = TEXT("none");
+    FString LoadedPolicySimVersion = TEXT("n/a");
+    FString LoadedPolicySha256 = TEXT("n/a");
+    uint64 LoadedPolicyHash = 0;
+    uint64 LoadedSchemaHash = 0;
+    float LoadedPolicyCMax = 0.0f;
+    bool bPolicyEnabledForMatch = false;
+    bool bPolicySummaryLogged = false;
     YSim::FSimMatchWorld CornerSimWorld;
     YSim::FSimMatchWorld SimWorld;
+    FPlayerContactStage ContactStage;
     FYFChemistryPreview KickoffChemistry;
 };

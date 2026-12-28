@@ -1,4 +1,5 @@
 #include "Match3D/FootballPlayerController.h"
+#include "Match3D/VenueTour.h"
 #include "MatchdayAtmosphere.h"
 #include "Match3D/FootballMatchManager.h"
 #include "Data/YFootballGameInstance.h"
@@ -45,6 +46,8 @@ void AFootballPlayerController::BeginPlay()
 
 	#if WITH_EDITOR
     if(FParse::Param(FCommandLine::Get(),TEXT("GoalReview"))){ bShowMouseCursor=false; return; }
+    if (FParse::Param(FCommandLine::Get(),TEXT("YFShirtReview")) &&
+        FParse::Param(FCommandLine::Get(),TEXT("YFUseStarterDB"))) { bShowMouseCursor=false; return; }
 #endif
     // Mount Master Slate UI (2D Club Management + 3D Academy + Live Match HUD)
 	if (GEngine && GEngine->GameViewport)
@@ -80,9 +83,52 @@ void AFootballPlayerController::EndPlay(const EEndPlayReason::Type EndPlayReason
 	Super::EndPlay(EndPlayReason);
 }
 
+void AFootballPlayerController::FlushPressedKeys()
+{
+    Super::FlushPressedKeys();
+    // A focus change must never act like the release of a charged kick.
+    ShotChargeSec=LoftChargeSec=0.f;
+    bWasShotDown=bWasLobDown=false;
+    bSampleControlsFirst=true;
+    if (IsValid(MatchManager) && MatchManager->GetViewMode()==EAppViewMode::Live3DMatch)
+        MatchManager->DiscardMatchInput();
+}
+
+#if WITH_EDITOR
+bool AFootballPlayerController::ReviewFocusChange60()
+{
+    // Simulate the state *before* losing focus. Exercise the real handler.
+    bSampleControlsFirst=false;
+    bWasShotDown=bWasLobDown=true;
+    ShotChargeSec=.65f;
+    LoftChargeSec=.38f;
+    FlushPressedKeys();
+    return bSampleControlsFirst && !bWasShotDown && !bWasLobDown &&
+        ShotChargeSec==0.f && LoftChargeSec==0.f;
+}
+#endif
+
 void AFootballPlayerController::PlayerTick(float DeltaTime)
 {
 	Super::PlayerTick(DeltaTime);
+#if WITH_EDITOR
+    if (FParse::Param(FCommandLine::Get(),TEXT("YFUseStarterDB")))
+    {
+        if (FParse::Param(FCommandLine::Get(),TEXT("YFShirtReview"))) return;
+        if (FParse::Param(FCommandLine::Get(),TEXT("YFShirtPanel")))
+        {
+            static int Frame=0;
+            if (++Frame==65)
+            {
+                FString Folder;
+                if (FParse::Value(FCommandLine::Get(),TEXT("YFKitReport="),Folder))
+                    FScreenshotRequest::RequestScreenshot(Folder/TEXT("numbers.png"),true,false);
+            }
+            if (Frame==82) FPlatformMisc::RequestExit(false);
+            return;
+        }
+    }
+#endif
     if(auto* Scene=PenaltyScene27::Scenes.Find(this)){
         Scene->Tick(this,DeltaTime);
         return;
@@ -98,11 +144,82 @@ void AFootballPlayerController::PlayerTick(float DeltaTime)
         FParse::Param(FCommandLine::Get(), TEXT("PitchReview"));
     if (bAutomatedFixture) return;
 #endif
-    if (WasInputKeyJustPressed(EKeys::Nine))
+    if (MatchManager)
+    {
+#if WITH_EDITOR
+        if(FParse::Param(FCommandLine::Get(),TEXT("VenueTourReview")) && FParse::Param(FCommandLine::Get(),TEXT("YFUseStarterDB")))
+        {
+            static int ReviewFrame=0;
+            static int ReturnFrame=0;
+            static int InitialDay=0;
+            auto* GI=CastChecked<UYFootballGameInstance>(GetGameInstance());
+            if(++ReviewFrame==24 && !FParse::Param(FCommandLine::Get(),TEXT("TourBake")))
+            {
+                InitialDay=GI->CalendarDayOfSeason;
+                FString Report;
+                FParse::Value(FCommandLine::Get(),TEXT("TourReport="),Report);
+                FScreenshotRequest::RequestScreenshot(Report/TEXT("entry.png"),true,false);
+            }
+            if(ReviewFrame>35 && !MatchManager->GetTour())
+            {
+                ++ReturnFrame;
+                if(ReturnFrame==15 && !FParse::Param(FCommandLine::Get(),TEXT("TourBake")))
+                {
+                    check(MatchManager->GetViewMode()==EAppViewMode::HubStadiumVista);
+                    check(InitialDay==GI->CalendarDayOfSeason);
+                    FString Report;
+                    FParse::Value(FCommandLine::Get(),TEXT("TourReport="),Report);
+                    FScreenshotRequest::RequestScreenshot(Report/TEXT("return.png"),true,false);
+                }
+                const bool Fixture=FParse::Param(FCommandLine::Get(),TEXT("TourMatch"));
+                if(Fixture && ReturnFrame==25)
+                {
+                    MatchManager->StartLiveMatch(false);
+                    check(MatchManager->GetViewMode()==EAppViewMode::Live3DMatch);
+                    check(!MatchManager->EnterTour(true));
+                    UE_LOG(LogTemp,Display,TEXT("TOUR blocked during match"));
+                }
+                if(ReturnFrame==(Fixture?110:25))
+                {
+                    UE_LOG(LogTemp,Display,TEXT("TOUR COMPLETE day=%d"),GI->CalendarDayOfSeason);
+                    FPlatformMisc::RequestExit(false);
+                }
+                return;
+            }
+            if(ReviewFrame==35)
+            {
+                if(!MatchManager->EnterTour(false))
+                {
+                    UE_LOG(LogTemp,Error,TEXT("TOUR could not start"));
+                    FPlatformMisc::RequestExit(false);
+                    return;
+                }
+                int32 Start=0;
+                FParse::Value(FCommandLine::Get(),TEXT("TourStart="),Start);
+                MatchManager->GetTour()->Choose(Start);
+            }
+        }
+#endif
+        if(auto Visit=MatchManager->GetTour())
+        {
+            if(WasInputKeyJustPressed(EKeys::Escape))
+            {
+                if(Visit->Menu) Visit->Menu=false;
+                else MatchManager->ExitTour();
+            }
+            else Visit->Control(*this,DeltaTime);
+            return;
+        }
+    }
+    // During a match 9 selects the fourth official. Do not also change
+    // the lighting, including when a camera key is pressed during replay.
+    const bool MatchKeys=MatchManager && MatchManager->GetViewMode()==EAppViewMode::Live3DMatch;
+    if (!MatchKeys) bSampleControlsFirst=true;
+    if (!MatchKeys && WasInputKeyJustPressed(EKeys::Nine))
         if (auto* Sky=Cast<AMatchdayAtmosphere>(UGameplayStatics::GetActorOfClass(this,AMatchdayAtmosphere::StaticClass())))
             Sky->SetNight(!Sky->IsNight());
 #if WITH_EDITOR
-    if (FParse::Param(FCommandLine::Get(), TEXT("WeatherPreview")))
+    if (!MatchKeys && FParse::Param(FCommandLine::Get(), TEXT("WeatherPreview")))
     {
         const FKey* Keys[]={&EKeys::Five,&EKeys::Six,&EKeys::Seven,&EKeys::Eight};
         for (int32 I=0; I<4; ++I)
@@ -148,7 +265,18 @@ void AFootballPlayerController::PlayerTick(float DeltaTime)
 	if (FMath::Abs(StickY) > 0.15f) MoveY = -StickY;
 
 	const int Mode=MatchManager->GetCameraMode();
-    if (Mode==2 || Mode==3 || Mode>=5)
+    if (Mode>=28)
+    {
+        // Map the stick to the visible touchline / diagonal, regardless
+        // of which team is attacking or which period is being played.
+        FVector Eye;
+        FRotator Look;
+        GetPlayerViewPoint(Eye,Look);
+        const double Angle=FMath::DegreesToRadians(Look.Yaw);
+        Cmd.MoveX=float(-MoveY*FMath::Cos(Angle)-MoveX*FMath::Sin(Angle));
+        Cmd.MoveY=float(-MoveY*FMath::Sin(Angle)+MoveX*FMath::Cos(Angle));
+    }
+    else if (Mode==2 || Mode==3 || Mode>=5)
     {
         const float Direction=MatchManager->GetSimWorld().HomeAttackDir*((Mode==3 || Mode>=16)?-1.f:1.f);
         Cmd.MoveX=-MoveY*Direction;
@@ -160,28 +288,70 @@ void AFootballPlayerController::PlayerTick(float DeltaTime)
 
 	const bool bPassNow    = IsInputKeyDown(EKeys::J) || IsInputKeyDown(EKeys::Gamepad_FaceButton_Bottom);
 	const bool bThroughNow = IsInputKeyDown(EKeys::K) || IsInputKeyDown(EKeys::Gamepad_FaceButton_Top);
-	const bool bShotNow    = IsInputKeyDown(EKeys::L) || IsInputKeyDown(EKeys::SpaceBar) || IsInputKeyDown(EKeys::Gamepad_FaceButton_Left);
-	const bool bLobNow     = IsInputKeyDown(EKeys::I) || IsInputKeyDown(EKeys::Gamepad_FaceButton_Right);
+	const bool ShotHeld   = IsInputKeyDown(EKeys::L) || IsInputKeyDown(EKeys::SpaceBar) || IsInputKeyDown(EKeys::Gamepad_FaceButton_Left);
+	const bool LoftHeld   = IsInputKeyDown(EKeys::I) || IsInputKeyDown(EKeys::Gamepad_FaceButton_Right);
 	const bool bSkillNow   = IsInputKeyDown(EKeys::E) || IsInputKeyDown(EKeys::Gamepad_RightShoulder);
 	const bool bSwitchNow  = IsInputKeyDown(EKeys::Q) || IsInputKeyDown(EKeys::Gamepad_LeftShoulder);
 	const bool bEscNow = IsInputKeyDown(EKeys::Escape) || IsInputKeyDown(EKeys::P);
+    // Pauses, transitions and replay are modal. A button pressed there
+    // must be released once before it can charge a new shot or loft.
+    const auto DiscardActions=[&]() {
+        ShotChargeSec=LoftChargeSec=0;
+        bBlockShotUntilUp=ShotHeld; bBlockLoftUntilUp=LoftHeld;
+        bWasShotDown=bWasLobDown=false;
+        bWasPassDown=bPassNow; bWasThroughDown=bThroughNow; bWasSkillDown=bSkillNow;
+        bWasSwitchDown=bSwitchNow; bWasEscDown=bEscNow;
+        bWasTabDown=IsInputKeyDown(EKeys::Tab); bWasCamDown=IsInputKeyDown(EKeys::C);
+    };
+    if (bSampleControlsFirst)
+    {
+        bSampleControlsFirst=false;
+        DiscardActions();
+        MatchManager->DiscardMatchInput();
+        return;
+    }
+    const FKey Officials[]={EKeys::Six,EKeys::Seven,EKeys::Eight,EKeys::Nine};
+    if (MatchManager->ShowingReview())
+    {
+        if (WasInputKeyJustPressed(EKeys::One)) MatchManager->SetReviewView(-1);
+        for (int I=0;I<4;++I)
+            if (WasInputKeyJustPressed(Officials[I])) MatchManager->SetReviewView(I);
+        if (WasInputKeyJustPressed(EKeys::SpaceBar)) MatchManager->HoldReview();
+        if (WasInputKeyJustPressed(EKeys::R)) MatchManager->RepeatReview();
+        if (WasInputKeyJustPressed(EKeys::Left)) MatchManager->NudgeReview(-1);
+        if (WasInputKeyJustPressed(EKeys::Right)) MatchManager->NudgeReview(1);
+        if (WasInputKeyJustPressed(EKeys::Enter) || WasInputKeyJustPressed(EKeys::Gamepad_FaceButton_Bottom)
+            || (bEscNow && !bWasEscDown)) MatchManager->SkipReview();
+        DiscardActions();
+        MatchManager->DiscardMatchInput();
+        return;
+    }
 	const auto Phase = MatchManager->GetSimWorld().Phase;
 	if (Phase == YSim::EMatchPhase::HalfTime || Phase == YSim::EMatchPhase::FullTime || MatchManager->IsSubTransitionActive())
 	{
-		bWasEscDown = bEscNow;
+		DiscardActions();
 		return;
 	}
 	if (MatchManager->IsMatchPaused())
 	{
 		if (bEscNow && !bWasEscDown) MatchManager->TogglePause();
-		bWasEscDown = bEscNow;
+		DiscardActions();
 		return;
 	}
 
-	const bool bTabNow     = IsInputKeyDown(EKeys::Tab);
+	if (!ShotHeld) bBlockShotUntilUp=false;
+    if (!LoftHeld) bBlockLoftUntilUp=false;
+    const bool bShotNow=ShotHeld && !bBlockShotUntilUp;
+    const bool bLobNow=LoftHeld && !bBlockLoftUntilUp;
+    // Hold the existing loft button to look for a teammate before a throw,
+    // goal kick or goalkeeper release. Do not leak its release into live play.
+    const bool WaitingForOutlet=MatchManager->GetSimWorld().CanWaitForOutlet();
+    Cmd.bWaitForOutlet=bLobNow && WaitingForOutlet;
+    const bool bTabNow     = IsInputKeyDown(EKeys::Tab);
 	const bool bCamNow     = IsInputKeyDown(EKeys::C);
     const FKey Views[]={EKeys::One,EKeys::Two,EKeys::Three,EKeys::Four,EKeys::Five};
     for (int I=0; I<5; ++I) if (WasInputKeyJustPressed(Views[I])) MatchManager->SetCameraMode(I);
+    for (int I=0; I<4; ++I) if (WasInputKeyJustPressed(Officials[I])) MatchManager->SetCameraMode(28+I);
 
 	// Power charge gauge on Shoot button hold + release
 	if (bShotNow)
@@ -197,10 +367,11 @@ void AFootballPlayerController::PlayerTick(float DeltaTime)
 
 	if (bPassNow && !bWasPassDown)       Cmd.bPassPressed = true;
 	if (bThroughNow && !bWasThroughDown) { Cmd.bThroughPressed = true; Cmd.bTacklePressed = true; }
-	if (bLobNow) LoftChargeSec=FMath::Min(.65f,LoftChargeSec+DeltaTime);
+    if (Cmd.bWaitForOutlet) LoftChargeSec=0.f;
+    else if (bLobNow) LoftChargeSec=FMath::Min(.65f,LoftChargeSec+DeltaTime);
     if (!bLobNow && bWasLobDown)
     {
-        if (!Cmd.bShootPressed)
+        if (!WaitingForOutlet && !Cmd.bShootPressed)
         {
             Cmd.bLobPressed=true;
             Cmd.ChargeRatio=FMath::Clamp(.35f+LoftChargeSec,.35f,1.f);
@@ -217,7 +388,7 @@ void AFootballPlayerController::PlayerTick(float DeltaTime)
 	bWasShotDown = bShotNow;
 	bWasPassDown = bPassNow;
 	bWasThroughDown = bThroughNow;
-	bWasLobDown = bLobNow;
+	bWasLobDown = bLobNow && !Cmd.bWaitForOutlet;
 	bWasSkillDown = bSkillNow;
 	bWasSwitchDown = bSwitchNow;
 	bWasTabDown = bTabNow;
@@ -225,4 +396,9 @@ void AFootballPlayerController::PlayerTick(float DeltaTime)
 	bWasEscDown = bEscNow;
 
 	MatchManager->SetHumanInput(Cmd);
+}
+
+void AFootballPlayerController::SetManchesterTour(bool bTour)
+{
+    if(ViewportWrapper.IsValid())ViewportWrapper->SetVisibility(bTour?EVisibility::Collapsed:EVisibility::Visible);
 }

@@ -6,8 +6,11 @@
 #include "Data/FootballTactics.h"
 #include "Data/FootballClubAbbr.h"
 #include "Match3D/FootballMatchManager.h"
+#include "Match3D/MatchBroadcast.h"
 #include "SimCore/SimMatchCore.h"
 #include "SimCore/MatchView.h"
+#include "SimCore/NameOverlay.h"
+#include "SimCore/PeriodBreakdown.h"
 #include "Engine/World.h"
 #include "GameFramework/PlayerController.h"
 #include "Framework/Application/SlateApplication.h"
@@ -20,7 +23,8 @@
 #include "Widgets/Layout/SBackgroundBlur.h"
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
-#include "Widgets/Layout/SScaleBox.h"
+#include "Widgets/Layout/SWrapBox.h"
+#include "Widgets/Layout/SUniformGridPanel.h"
 #include "Widgets/Layout/SScrollBox.h"
 #include "Widgets/Layout/SSpacer.h"
 #include "Widgets/SBoxPanel.h"
@@ -63,6 +67,10 @@ namespace
 		case 2: return TEXT("我方门后");
 		case 3: return TEXT("对方门后");
 		case 4: return TEXT("场边跟球");
+        case 28: return TEXT("主裁视角");
+        case 29: return TEXT("边裁一");
+        case 30: return TEXT("边裁二");
+        case 31: return TEXT("第四官员");
 		default: return Mode>=5 ? TEXT("球员跟踪") : TEXT("宽景转播");
 		}
 	}
@@ -133,37 +141,48 @@ namespace
                     Pixel.X<0 || Pixel.X>Width || Pixel.Y<0 || Pixel.Y>Height) continue;
                 Tag.Head=Pixel*Size/FVector2D(Width,Height);
                 Tag.Text=ShortMatchName(UTF8_TO_TCHAR(P.Profile.Name.c_str()));
-                if (Tag.Text.IsEmpty()) Tag.Text=FString::Printf(TEXT("%d"),P.Slot+1);
-                Tag.Extent=FVector2D(Measure->Measure(Tag.Text,Font))+FVector2D(18,5);
-                Tag.Top=Tag.Head-FVector2D(Tag.Extent.X*.5,Tag.Extent.Y+7);
-                Tag.Top.X=FMath::Clamp(Tag.Top.X,3.,Size.X-Tag.Extent.X-3.);
-                Tag.Top.Y=FMath::Max(3.,Tag.Top.Y);
+                if (Tag.Text.IsEmpty()) Tag.Text=FString::FromInt(Match->ShirtAt(Pair[I]));
                 Tag.Kit=P.Team?Match->GetAwayKitColor():Match->GetHomeKitColor();
                 Tag.Visible=true;
             }
-            auto& A=Tags[0]; auto& B=Tags[1];
-            if (A.Visible && B.Visible && FMath::Abs(A.Head.X-B.Head.X)<(A.Extent.X+B.Extent.X)*.5+5 &&
-                FMath::Abs(A.Top.Y-B.Top.Y)<A.Extent.Y+4)
-            {
-                // Separate close markers horizontally first so neither
-                // background covers a head during a shoulder challenge.
-                auto& L=A.Head.X<B.Head.X ? A:B;
-                auto& R=A.Head.X<B.Head.X ? B:A;
-                const double Mid=FMath::Clamp(.5*(A.Head.X+B.Head.X),L.Extent.X+6.,Size.X-R.Extent.X-6.);
-                L.Top.X=Mid-L.Extent.X-3.;
-                R.Top.X=Mid+3.;
-            }
+            const bool Same=Tags[0].Visible && Tags[1].Visible &&
+                Tags[0].Text.Equals(Tags[1].Text,ESearchCase::IgnoreCase);
+            std::array<YSim::Names::Label,2> Names{};
             for(int I=0;I<2;++I)
             {
-                const auto& Tag=Tags[I];
+                auto& Tag=Tags[I];
                 if (!Tag.Visible) continue;
+                if (Same)
+                {
+                    const int32 Number=Match->ShirtAt(Pair[I]);
+                    if (Number==Match->ShirtAt(Pair[1-I]))
+                        Tag.Text=FString(Game.Players[Pair[I]].Team?TEXT("对 "):TEXT("我 "))+Tag.Text.Left(5);
+                    Tag.Text+=FString::Printf(TEXT(" · %d"),Number);
+                }
+                Tag.Extent=FVector2D(Measure->Measure(Tag.Text,Font))+FVector2D(18,5);
+                Names[I]={{Tag.Head.X,Tag.Head.Y},Tag.Extent.X,Tag.Extent.Y};
+            }
+            YSim::Names::Box BallArea;
+            FVector2D BallPixel;
+            const auto& CentreOfBall=Game.Ball.Pos;
+            if (PC->ProjectWorldLocationToScreen(FVector(CentreOfBall.X,CentreOfBall.Y,CentreOfBall.Z)*100.,BallPixel,true))
+            {
+                BallPixel=BallPixel*Size/FVector2D(Width,Height);
+                BallArea={BallPixel.X-10.,BallPixel.Y-10.,20.,20.};
+            }
+            const auto Layout=YSim::Names::Place({Size.X,Size.Y},Names,BallArea);
+            for(int I=0;I<2;++I)
+            {
+                auto& Tag=Tags[I];
+                if (!Tag.Visible || !Layout[I].Visible()) continue;
+                Tag.Top=FVector2D(Layout[I].X,Layout[I].Y);
                 const auto Rect=[&](FVector2D P,FVector2D S)
                 {
                     return Geo.ToPaintGeometry(FVector2f(S),FSlateLayoutTransform(FVector2f(P)));
                 };
                 const FLinearColor Fill=I==0 ? FYFStyle::Lime() : FYFStyle::WithAlpha(FYFStyle::NavyDeep(),.92f);
-                const FVector2D Centre(FMath::Clamp(Tag.Head.X,Tag.Top.X+5.,Tag.Top.X+Tag.Extent.X-5.),
-                                       Tag.Top.Y+Tag.Extent.Y-1.);
+                const auto Anchor=Layout[I].Anchor({Tag.Head.X,Tag.Head.Y});
+                const FVector2D Centre(Anchor.X,Anchor.Y);
                 if ((Centre-Tag.Head).SizeSquared()>1.)
                     FSlateDrawElement::MakeLines(Out,Layer,Geo.ToPaintGeometry(),
                         TArray<FVector2D>{Centre,Tag.Head},ESlateDrawEffect::None,Fill,true,1.8f);
@@ -179,6 +198,8 @@ namespace
     private:
         TWeakObjectPtr<AFootballMatchManager> Manager;
     };
+
+    #include "UI/MatchReferee.inl"
 
 	FString RatingTermLabelCN(const std::string& Key)
 	{
@@ -452,7 +473,7 @@ namespace
 		std::array<int32_t, 13> Counts{};
 	};
 
-	/** Broadcast Bento 13-stat comparison layout (Hero Possession Bar + 2 balanced cards, doc §4) */
+	/** Team totals, possession and on-field decisions, shared by pause and settlement. */
 	TSharedRef<SWidget> BuildTeamStatsComparisonWidget(const YSim::FSimMatchWorld& W, const FString& HomeAbbr, const FString& AwayAbbr,
 		const FLinearColor& HomeKitCol, const FLinearColor& AwayKitCol)
 	{
@@ -681,7 +702,17 @@ namespace
 			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 1.5f) [ MakeCompactBarRow(TEXT("角球"), FString::Printf(TEXT("%d"), H.Corners), FString::Printf(TEXT("%d"), A.Corners), (float)H.Corners, (float)A.Corners, 5) ]
 			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 1.5f) [ MakeCompactBarRow(TEXT("越位"), FString::Printf(TEXT("%d"), H.Offsides), FString::Printf(TEXT("%d"), A.Offsides), (float)H.Offsides, (float)A.Offsides, 6) ];
 
-		// 3) Right Bento Card: Defense & Discipline (4 real bars + 3 crisp discipline tiles!)
+        auto DecisionRow=[&](const TSharedRef<SVerticalBox>& Column, const TCHAR* Label, int32 Home, int32 Away, int32 Index)
+        {
+            Column->AddSlot().AutoHeight().Padding(0.f,1.5f)
+            [ MakeCompactBarRow(Label,FString::FromInt(Home),FString::FromInt(Away),float(Home),float(Away),Index) ];
+        };
+        DecisionRow(LeftRows,TEXT("任意球"),H.FreeKicks,A.FreeKicks,7);
+        DecisionRow(LeftRows,TEXT("界外球"),H.ThrowIns,A.ThrowIns,8);
+        DecisionRow(LeftRows,TEXT("球门球"),H.GoalKicks,A.GoalKicks,9);
+        if (H.PenaltiesWon+A.PenaltiesWon) DecisionRow(LeftRows,TEXT("获判点球"),H.PenaltiesWon,A.PenaltiesWon,10);
+
+        // 3) Right Bento Card: Defense & Discipline (4 real bars + 3 crisp discipline tiles!)
 		int32 HomeClearances = 0, AwayClearances = 0, HomeSaves = 0, AwaySaves = 0;
 		for (const auto& PS : W.PlayerStats)
 		{
@@ -720,12 +751,58 @@ namespace
 				[ SNew(STextBlock).Text(FText::FromString(TEXT("高亮数值表示该项领先"))).Font(FYFStyle::Font(9, true)).ColorAndOpacity(FYFStyle::Muted()) ]
 			];
 
+        DecisionRow(RightRows,TEXT("有利继续"),H.AdvantagesPlayed,A.AdvantagesPlayed,4);
+        DecisionRow(RightRows,TEXT("有利吹回"),H.AdvantagesRecalled,A.AdvantagesRecalled,5);
+        if (H.DisallowedGoals+A.DisallowedGoals)
+            DecisionRow(RightRows,TEXT("进球无效"),H.DisallowedGoals,A.DisallowedGoals,6);
+        if (H.Drops+A.Drops) DecisionRow(RightRows,TEXT("获得坠球"),H.Drops,A.Drops,7);
+
+        // A period may last beyond the indicated minimum. Show the reason
+        // after the whistle, never before the end of an attack.
+        TSharedRef<SVerticalBox> PeriodRows=SNew(SVerticalBox);
+        const TCHAR* PeriodNames[]={TEXT("上半场"),TEXT("下半场"),TEXT("加时上半场"),TEXT("加时下半场")};
+        for (int32 PeriodIndex=0;PeriodIndex<W.Half && PeriodIndex<4;++PeriodIndex)
+        {
+            using EReason=YSim::EPeriodWhistle;
+            const auto End=W.Periods[PeriodIndex].Whistle;
+            if (End==EReason::None) continue;
+            const YSim::FPeriodBreakdown Added(W,PeriodIndex);
+            const auto Duration=[](int32 Total){
+                return FString::Printf(TEXT("%d:%02d"),Total/60,Total%60);
+            };
+            const auto Cell=[](const FString& Value,FLinearColor Colour){
+                return SNew(STextBlock).Text(FText::FromString(Value)).Font(FYFStyle::Font(11,true))
+                       .ColorAndOpacity(Colour);
+            };
+            const auto Reason=End==EReason::KeeperLong?TEXT("门将长开"):
+                End==EReason::Clearance?TEXT("解围"):End==EReason::DeadBall?TEXT("死球"):TEXT("本节结束");
+            PeriodRows->AddSlot().AutoHeight().Padding(0.f,0.f,0.f,7.f)
+            [
+                SNew(SBorder).BorderImage(FYFStyle::RoundedBrush(8.f)).BorderBackgroundColor(FYFStyle::NavyDeep()).Padding(FMargin(18.f,9.f))
+                [
+                    SNew(SHorizontalBox)
+                    +SHorizontalBox::Slot().FillWidth(.86f)
+                    [ Cell(PeriodNames[PeriodIndex],FLinearColor::White) ]
+                    +SHorizontalBox::Slot().FillWidth(.87f)
+                    [ Cell(Added.Announced?FString::Printf(TEXT("举牌 +%d′"),Added.Announced):FString(TEXT("未举牌")),FYFStyle::Lavender()) ]
+                    +SHorizontalBox::Slot().FillWidth(1.09f)
+                    [ Cell(FString(TEXT("新增停顿  "))+Duration(Added.LaterDelays),FLinearColor::White) ]
+                    +SHorizontalBox::Slot().FillWidth(1.09f)
+                    [ Cell(FString(TEXT("等待吹哨  "))+Duration(Added.AwaitingWhistle),FLinearColor::White) ]
+                    +SHorizontalBox::Slot().FillWidth(1.09f)
+                    [ Cell(FString(TEXT("实际补时  "))+Duration(Added.Added),FYFStyle::Lime()) ]
+                    +SHorizontalBox::Slot().FillWidth(.77f).HAlign(HAlign_Right)
+                    [ Cell(Reason,FYFStyle::Lavender()) ]
+                ]
+            ];
+        }
 		return SNew(SBox).HAlign(HAlign_Center)
 			[
 				SNew(SBox).WidthOverride(1020.f)
 				[
 					SNew(SVerticalBox)
 					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 12.f) [ PossessionHero ]
+                    + SVerticalBox::Slot().AutoHeight() [ PeriodRows ]
 					+ SVerticalBox::Slot().AutoHeight()
 					[
 						SNew(SHorizontalBox)
@@ -761,10 +838,9 @@ namespace
 			bAny = true;
 			if (E.Type == "HALF_TIME" || E.Type == "FULL_TIME")
 			{
-				const FString Label = (E.Type == "HALF_TIME")
-					? FString::Printf(TEXT("%s  %d - %d"), UTF8_TO_TCHAR(E.Commentary.c_str()), E.HomeScore, E.AwayScore)
-					: FString::Printf(TEXT("全场比赛结束  %d - %d"), E.HomeScore, E.AwayScore);
-				List->AddSlot().AutoHeight().HAlign(HAlign_Center).Padding(0.f, 8.f)
+				const FString Label = FString::Printf(TEXT("%s  %d - %d"),
+                    UTF8_TO_TCHAR(E.Commentary.c_str()), E.HomeScore, E.AwayScore);
+                List->AddSlot().AutoHeight().HAlign(HAlign_Center).Padding(0.f, 8.f)
 				[
 					YFMakePill(Label, FYFStyle::Navy(), FYFStyle::Lime(), 10, FYFStyle::Violet())
 				];
@@ -788,12 +864,16 @@ namespace
 				if (E.CardType == "RED") { Tag = TEXT("红牌"); TagBg = FYFStyle::Danger(); }
 				else if (E.CardType == "YELLOW_RED") { Tag = TEXT("两黄"); TagBg = FYFStyle::Danger(); }
 				else { Tag = TEXT("黄牌"); TagBg = FYFStyle::Gold(); TagFg = FYFStyle::Ink(); }
-				Detail = ShortMatchName(UTF8_TO_TCHAR(E.PlayerName.c_str()));
+                Detail = UTF8_TO_TCHAR(E.Commentary.c_str());
+                int32 Reason=INDEX_NONE;
+                if (Detail.FindChar(TEXT('·'),Reason))
+                    Detail=ShortMatchName(UTF8_TO_TCHAR(E.PlayerName.c_str()))+TEXT(" ")+Detail.Mid(Reason);
+                else Detail=ShortMatchName(UTF8_TO_TCHAR(E.PlayerName.c_str()));
 			}
 			else if (E.Type == "PENALTY")
 			{
 				Tag = TEXT("点球"); TagBg = FYFStyle::Violet();
-				Detail = FString::Printf(TEXT("%s · 判罚点球"), *ShortMatchName(UTF8_TO_TCHAR(E.PlayerName.c_str())));
+				Detail = UTF8_TO_TCHAR(E.Commentary.c_str());
 			}
 			else if (E.Type == "SHOT")
 			{
@@ -805,9 +885,25 @@ namespace
 				Tag = TEXT("换人"); TagBg = FYFStyle::OkSoft(); TagFg = FYFStyle::Ok();
 				Detail = FString::Printf(TEXT("%s 下 → %s 上"), *ShortMatchName(UTF8_TO_TCHAR(E.AssistName.c_str())), *ShortMatchName(UTF8_TO_TCHAR(E.PlayerName.c_str())));
 			}
-			else
-			{
-				Detail = UTF8_TO_TCHAR(E.Commentary.c_str());
+            else
+            {
+                if (E.Type=="FOUL") Tag=TEXT("犯规");
+                else if (E.Type=="OFFSIDE") Tag=TEXT("越位");
+                else if (E.Type=="ADVANTAGE") { Tag=TEXT("有利"); TagBg=FYFStyle::Ok(); }
+                else if (E.Type=="RECALL") Tag=TEXT("回吹");
+                else if (E.Type=="DISALLOWED") { Tag=TEXT("无效"); TagBg=FYFStyle::Danger(); }
+                else if (E.Type=="DROP") Tag=TEXT("坠球");
+                else if (E.Type=="ASSESS") Tag=TEXT("评估");
+                else if (E.Type=="TREATMENT") Tag=TEXT("离场");
+                else if (E.Type=="REENTER") { Tag=TEXT("回场"); TagBg=FYFStyle::Ok(); }
+                else if (E.Type=="KEEPER_DELAY" || E.Type=="DELAY") Tag=TEXT("超时");
+                else if (E.Type=="KEEPER_CHANGE") Tag=TEXT("换守");
+                else if (E.Type=="INFRINGEMENT") Tag=TEXT("违例");
+                else if (E.Type=="TIE_KICK" || E.Type=="SHOOTOUT") { Tag=TEXT("决胜"); TagBg=FYFStyle::Violet(); }
+                else if (E.Type=="VOID_SHOT") Tag=TEXT("撤销");
+                else if (E.Type=="ADDED_TIME") Tag=TEXT("补时");
+                else if (E.Type=="ABANDONED") { Tag=TEXT("中止"); TagBg=FYFStyle::Danger(); }
+                Detail = UTF8_TO_TCHAR(E.Commentary.c_str());
 			}
 
 			TSharedRef<SWidget> Card = SNew(SYFNeoBox)
@@ -821,15 +917,15 @@ namespace
 					[ SNew(STextBlock).Text(FText::FromString(EventMinute(E.Minute,E.AddedSeconds))).Font(FYFStyle::NumFont(11, true)).ColorAndOpacity(FYFStyle::Violet()) ]
 					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0.f, 0.f, 6.f, 0.f)
 					[ YFMakePill(Tag, TagBg, TagFg, 9, FYFStyle::Ink()) ]
-					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
-					[ SNew(STextBlock).Text(FText::FromString(Detail)).Font(FYFStyle::Font(11, true)).ColorAndOpacity(FYFStyle::Navy()) ]
+					+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
+                    [ SNew(STextBlock).Text(FText::FromString(Detail)).Font(FYFStyle::Font(11, true)).AutoWrapText(true).ColorAndOpacity(FYFStyle::Navy()) ]
 				];
 
 			List->AddSlot().AutoHeight().Padding(0.f, 3.f)
 			[
 				SNew(SHorizontalBox)
 				+ SHorizontalBox::Slot().FillWidth(1.f).HAlign(HAlign_Right).Padding(0.f, 0.f, 10.f, 0.f)
-				[ E.Team == 0 ? Card : StaticCastSharedRef<SWidget>(SNullWidget::NullWidget) ]
+				[ E.Team != 1 ? Card : StaticCastSharedRef<SWidget>(SNullWidget::NullWidget) ]
 				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Fill)
 				[ SNew(SBox).WidthOverride(2.f) [ SNew(SBorder).BorderImage(FYFStyle::WhiteBrush()).BorderBackgroundColor(FYFStyle::WithAlpha(FYFStyle::Navy(), 0.28f)) ] ]
 				+ SHorizontalBox::Slot().FillWidth(1.f).HAlign(HAlign_Left).Padding(10.f, 0.f, 0.f, 0.f)
@@ -966,7 +1062,7 @@ int32 SFootballPitchRadar::OnPaint(const FPaintArgs&, const FGeometry& Geo, cons
 	for (int32 i = 0; i < 22; ++i)
 	{
 		const auto& P = World.Players[i];
-		if (P.bSentOff) continue;
+		if (P.Unavailable()) continue;
 		const FVector2D Pt = PitchToRadar(P.Pos.X, P.Pos.Y);
 		const bool bHuman = World.Config.bHumanControlsHome && (i == World.HumanControlledIdx);
 		const bool bGK = P.Profile.bIsGK;
@@ -1196,15 +1292,31 @@ TSharedRef<SWidget> YFBuildPreMatchView(const FYFViewCtx& Ctx)
 			]
 			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0.f, 0.f, 6.f, 0.f)
 			[
-				SNew(SYFNeoButton).Label(St->bExtraTimeIfDraw ? TEXT("10分 · 平局加时") : TEXT("10分 · 可平局"))
+				SNew(SYFNeoButton).Label(St->bShootoutIfDraw ? TEXT("加时后点球") : St->bExtraTimeIfDraw ? TEXT("10分 · 平局加时") : TEXT("10分 · 可平局"))
                 .Variant(EYFButtonVariant::DarkGhost).MinHeight(32.f).FontSize(10).ContentPadding(FMargin(8.f,4.f))
                 .OnClicked(FOnClicked::CreateLambda([Ctx]()
                 {
-                    Ctx.State->bExtraTimeIfDraw = !Ctx.State->bExtraTimeIfDraw;
+                    const bool Decider=Ctx.State->bExtraTimeIfDraw && !Ctx.State->bShootoutIfDraw;
+                    Ctx.State->bExtraTimeIfDraw=!Ctx.State->bShootoutIfDraw;
+                    Ctx.State->bShootoutIfDraw=Decider;
                     Ctx.Refresh();
 					return FReply::Handled();
 				}))
 			]
+            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
+            [
+                SNew(SYFNeoButton)
+                .Visibility(St->bExtraTimeIfDraw ? EVisibility::Visible : EVisibility::Collapsed)
+                .Label(St->bExtraTimeSubstitution ? TEXT("加时 +1人 +1次") : TEXT("共用5人3次"))
+                .Variant(St->bExtraTimeSubstitution ? EYFButtonVariant::Violet : EYFButtonVariant::DarkGhost)
+                .MinHeight(32.f).FontSize(10).ContentPadding(FMargin(6.f,4.f))
+                .OnClicked(FOnClicked::CreateLambda([Ctx]()
+                {
+                    Ctx.State->bExtraTimeSubstitution=!Ctx.State->bExtraTimeSubstitution;
+                    Ctx.Refresh();
+                    return FReply::Handled();
+                }))
+            ]
 			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0.f, 0.f, 10.f, 0.f)
 			[
 				SNew(SYFNeoButton).Label(St->bPreMatchHumanControl ? TEXT("人机") : TEXT("观战"))
@@ -1232,7 +1344,7 @@ TSharedRef<SWidget> YFBuildPreMatchView(const FYFViewCtx& Ctx)
 					Ctx.State->SelectedRatingStatIdx = -1;
 					Ctx.State->SelectedSubBenchOwnedIdx = -1;
 					Ctx.State->CurrentPage = EYFPage::Hub;
-					if (Ctx.MatchMgr) Ctx.MatchMgr->StartLiveMatch(Ctx.State->bPreMatchHumanControl, Ctx.State->bExtraTimeIfDraw);
+					if (Ctx.MatchMgr) Ctx.MatchMgr->StartLiveMatch(Ctx.State->bPreMatchHumanControl, Ctx.State->bExtraTimeIfDraw, Ctx.State->bShootoutIfDraw, Ctx.State->bExtraTimeSubstitution);
 					Ctx.Refresh();
 					return FReply::Handled();
 				}))
@@ -1259,7 +1371,7 @@ TSharedRef<SWidget> YFBuildInMatchSquadPanel(const FYFViewCtx& Ctx, bool bHalfTi
 	W.RecomputeRatingsAndMVP(UnusedGlobalMVP, UnusedHomeMVP);
 	const int32 SubsUsed = W.HomeSubsUsed;
 	const int32 PendingCount = (int32)W.PendingHomeSubs.size();
-	const int32 RemainingSubs = FMath::Max(0, YSim::FSimMatchWorld::MaxSubstitutions - SubsUsed - PendingCount);
+	const int32 RemainingSubs = FMath::Max(0, W.SubstitutionLimit() - SubsUsed - PendingCount);
 	const auto& SlotOwned = Mgr->GetLiveSlotOwnedIdx();
 	const auto& BenchOwned = Mgr->GetLiveBenchOwnedIdx();
 	const auto& SubbedOutOwned = Mgr->GetLiveSubbedOutOwnedIdx();
@@ -1435,6 +1547,8 @@ TSharedRef<SWidget> YFBuildInMatchSquadPanel(const FYFViewCtx& Ctx, bool bHalfTi
 					[
 						SP.bSentOff
 							? YFMakePill(TEXT("红牌罚下"), FYFStyle::Danger(), FLinearColor::White, 8, FYFStyle::Ink())
+                            : (SP.Care.Outside() && !bQueued && !bCanDrop)
+                                ? YFMakePill(TEXT("场边评估"), FYFStyle::Navy(), FLinearColor::White, 8, FYFStyle::Ink())
 							: (bQueued
 								? YFMakePill(FString::Printf(TEXT("待换↓ %s (点取消)"), *ShortMatchName(PendingInName)), FYFStyle::Violet(), FLinearColor::White, 8, FYFStyle::Ink())
 								: (bCanDrop
@@ -1480,9 +1594,9 @@ TSharedRef<SWidget> YFBuildInMatchSquadPanel(const FYFViewCtx& Ctx, bool bHalfTi
 			];
 	};
 
-	const FString HintBanner = bHalfTimeContext
-		? FString::Printf(TEXT("已换 %d/5  ·  待换 %d  ·  剩余 %d  ·  下一节开球前生效"), SubsUsed, PendingCount, RemainingSubs)
-		: FString::Printf(TEXT("已换 %d/5  ·  待换 %d  ·  剩余 %d  ·  下次死球时自动黑屏完成换人"), SubsUsed, PendingCount, RemainingSubs);
+    const FString HintBanner = FString::Printf(TEXT("已换 %d/%d  ·  待换 %d  ·  剩余 %d  ·  窗口已用 %d/%d  ·  %s"),
+        SubsUsed,W.SubstitutionLimit(),PendingCount,RemainingSubs,W.Ref.Windows[0],W.WindowLimit(),
+        bHalfTimeContext?TEXT("休息时换人不占窗口"):W.WindowAvailable(0)?TEXT("下次死球时生效"):TEXT("本节窗口已用完"));
 
 	TSharedRef<SWidget> PendingQueueWidget = SNullWidget::NullWidget;
 	if (PendingCount == 0)
@@ -1718,7 +1832,7 @@ TSharedRef<SWidget> YFBuildPauseOverlay(const FYFViewCtx& Ctx)
 			[
 				SNew(SHorizontalBox)
 				+ SHorizontalBox::Slot().FillWidth(1.f).Padding(0.f, 0.f, 8.f, 0.f)
-				[ MakeBigCard(TEXT("球队阵容"), FString::Printf(TEXT("已换 %d/5 · 待换 %d · 战术调整"), SubsUsed, PendingCount), EYFIcon::Pitch, FYFStyle::Lime(), EPauseSubTab::Squad) ]
+				[ MakeBigCard(TEXT("球队阵容"), FString::Printf(TEXT("已换 %d/%d · 待换 %d · 战术调整"), SubsUsed, W.SubstitutionLimit(), PendingCount), EYFIcon::Pitch, FYFStyle::Lime(), EPauseSubTab::Squad) ]
 				+ SHorizontalBox::Slot().FillWidth(1.f).Padding(4.f, 0.f)
 				[ MakeBigCard(TEXT("指令表"), TEXT("键盘 / 手柄操作指南"), EYFIcon::Search, FYFStyle::Violet(), EPauseSubTab::Controls) ]
 				+ SHorizontalBox::Slot().FillWidth(1.f).Padding(8.f, 0.f, 0.f, 0.f)
@@ -1790,9 +1904,43 @@ TSharedRef<SWidget> YFBuildPauseOverlay(const FYFViewCtx& Ctx)
 					.OnClicked(FOnClicked::CreateLambda([Ctx, m]() { Ctx.MatchMgr->SetCameraMode(m); Ctx.Refresh(); return FReply::Handled(); }))
 				];
 			}
-			Box->AddSlot().AutoHeight().Padding(0.f, 0.f, 0.f, 20.f) [ CamRow ];
+			Box->AddSlot().AutoHeight().Padding(0.f, 0.f, 0.f, 4.f) [ CamRow ];
+            const auto RefRow=SNew(SHorizontalBox);
+            for (int32 Mode=28; Mode<=31; ++Mode)
+                RefRow->AddSlot().FillWidth(1.f).Padding(3.f,0.f)
+                [
+                    SNew(SYFNeoButton).Label(CameraModeNameCN(Mode)).Active(Mgr->GetCameraMode()==Mode).MinHeight(36.f).FontSize(11)
+                    .OnClicked(FOnClicked::CreateLambda([Ctx,Mode]() {
+                        Ctx.MatchMgr->SetCameraMode(Mode); Ctx.Refresh(); return FReply::Handled();
+                    }))
+                ];
+            RefRow->AddSlot().FillWidth(1.f).Padding(3.f,0.f)
+            [
+                SNew(SYFNeoButton).Label(!Mgr->ShowReplays()?TEXT("回放  关"):Mgr->KeyReplaysOnly()?TEXT("回放  关键"):TEXT("回放  全部"))
+                .Active(Mgr->ShowReplays()).MinHeight(36.f).FontSize(11)
+                .OnClicked(FOnClicked::CreateLambda([Ctx]() {
+                    Ctx.MatchMgr->CycleReplayMode(); Ctx.Refresh(); return FReply::Handled();
+                }))
+            ];
+            Box->AddSlot().AutoHeight().Padding(0.f,0.f,0.f,12.f)[RefRow];
             Box->AddSlot().AutoHeight().Padding(0,0,0,6)
-            [ SNew(STextBlock).Text(FText::FromString(TEXT("跟踪在场球员  ·  换人后跟随接替者"))).Font(FYFStyle::Font(12,true)).ColorAndOpacity(FYFStyle::Navy()) ];
+            [
+                SNew(SHorizontalBox)
+                + SHorizontalBox::Slot().FillWidth(1.f).Padding(0,0,4,0)
+                [
+                    SNew(SYFNeoButton).Label(TEXT("跟球员  ·  换下后回转播")).Active(!Mgr->IsTrackingSlot()).MinHeight(32.f).FontSize(10)
+                    .OnClicked(FOnClicked::CreateLambda([Ctx](){
+                        Ctx.MatchMgr->SetTrackSlot(false); Ctx.Refresh(); return FReply::Handled();
+                    }))
+                ]
+                + SHorizontalBox::Slot().FillWidth(1.f).Padding(4,0,0,0)
+                [
+                    SNew(SYFNeoButton).Label(TEXT("跟位置  ·  继续跟接替者")).Active(Mgr->IsTrackingSlot()).MinHeight(32.f).FontSize(10)
+                    .OnClicked(FOnClicked::CreateLambda([Ctx](){
+                        Ctx.MatchMgr->SetTrackSlot(true); Ctx.Refresh(); return FReply::Handled();
+                    }))
+                ]
+            ];
             for (int Row=0; Row<6; ++Row)
             {
                 const int Team=Row/3;
@@ -1961,6 +2109,68 @@ TSharedRef<SWidget> YFBuildPauseOverlay(const FYFViewCtx& Ctx)
 // ============================================================================
 // Half-Time & Full-Time Settlement Overlay (doc: 赛后结算统计口径说明.md)
 // ============================================================================
+static TSharedRef<SWidget> YFShootoutOrder(const FYFViewCtx& Ctx, const YSim::FSimMatchWorld& W)
+{
+    // Keep buttons still as ranks change so a second click cannot select a different athlete.
+    const auto Players=W.ShootoutQueue(0,false), Queue=W.ShootoutQueue(0);
+    const int32 Picked=int32(W.Shootout.Selections.size());
+    const int32 Eligible=int32(std::find(Queue.begin(),Queue.end(),-1)-Queue.begin());
+    auto Grid=SNew(SUniformGridPanel).SlotPadding(FMargin(3.f));
+    const TWeakObjectPtr<AFootballMatchManager> Manager=Ctx.MatchMgr;
+    for(int32 I=0;I<Eligible;++I)
+    {
+        const auto& P=W.Players[Players[I]];
+        const int32 Id=P.Profile.Id;
+        const int32 Rank=1+int32(std::find(Queue.begin(),Queue.end(),P.Index)-Queue.begin());
+        const FString Name=UTF8_TO_TCHAR(P.Profile.Name.c_str());
+        const FString Line=FString::Printf(TEXT("%02d   %s   %s  射术 %.0f   力量 %.0f   体能 %.0f"),
+            Rank,*Name.Left(18),P.Profile.bHasPenaltySpec?TEXT("点球专长"):P.Profile.bIsGK?TEXT("门将"):TEXT(""),
+            P.Profile.Finishing,P.Profile.ShotPower,P.Stamina);
+        Grid->AddSlot(I%2,I/2)
+        [
+            SNew(SYFNeoButton).Label(Line).MinHeight(33.f).ShadowOffset(1.f).FontSize(11)
+            .ContentPadding(FMargin(6.f,3.f))
+            .Variant(Rank<=Picked?EYFButtonVariant::Violet:EYFButtonVariant::Cream)
+            .OnClicked(FOnClicked::CreateLambda([Ctx,Manager,Id]()
+            {
+                if (Manager.IsValid() && Manager->SelectShootoutTaker(Id)) Ctx.Refresh();
+                return FReply::Handled();
+            }))
+        ];
+    }
+    return SNew(SScrollBox)
+        + SScrollBox::Slot().Padding(4.f,0.f,4.f,6.f)
+        [
+            SNew(SHorizontalBox)
+            + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
+            [
+                SNew(STextBlock).Text(FText::FromString(FString::Printf(
+                    TEXT("按主罚顺序点选，再点取消。已选 %d / %d 人，其余按射术、点球专长、力量和体能推荐，门将靠后。"),
+                    Picked,Eligible))).Font(FYFStyle::Font(11,true)).AutoWrapText(true).ColorAndOpacity(FYFStyle::Navy())
+            ]
+            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(8.f,0.f)
+            [
+                SNew(STextBlock).Font(FYFStyle::Font(12,true)).ColorAndOpacity(FYFStyle::Violet())
+                .Text_Lambda([Manager]()
+                {
+                    if (!Manager.IsValid()) return FText::GetEmpty();
+                    return FText::FromString(FString::Printf(TEXT("%d 秒后开罚"),
+                        (Manager->GetSimWorld().IntervalTicks+59)/60));
+                })
+            ]
+            + SHorizontalBox::Slot().AutoWidth()
+            [
+                SNew(SYFNeoButton).Label(TEXT("恢复推荐")).MinHeight(32.f).FontSize(11).Enabled(Picked>0)
+                .OnClicked(FOnClicked::CreateLambda([Ctx,Manager]()
+                {
+                    if (Manager.IsValid() && Manager->SelectShootoutTaker(-1)) Ctx.Refresh();
+                    return FReply::Handled();
+                }))
+            ]
+        ]
+        + SScrollBox::Slot() [ Grid ];
+}
+
 TSharedRef<SWidget> YFBuildMatchSettlementOverlay(const FYFViewCtx& Ctx, bool bHalfTime)
 {
 	UYFootballGameInstance* GI = Ctx.GI;
@@ -1969,7 +2179,7 @@ TSharedRef<SWidget> YFBuildMatchSettlementOverlay(const FYFViewCtx& Ctx, bool bH
 	if (!GI || !Mgr || !St) return SNullWidget::NullWidget;
 
 	// If user clicked "中场阵容调整" on Half-Time screen, show interactive XI <-> Bench sub panel!
-	if (bHalfTime && St->bShowHalfTimeSquad)
+	if (bHalfTime && St->bShowHalfTimeSquad && !Mgr->GetSimWorld().ShootoutDue())
 	{
 		return SNew(SBackgroundBlur)
 			.BlurStrength(7.f)
@@ -1994,7 +2204,7 @@ TSharedRef<SWidget> YFBuildMatchSettlementOverlay(const FYFViewCtx& Ctx, bool bH
 						[ SNew(STextBlock).Text(FText::FromString(TEXT("节间休息 · 阵容与换人调整"))).Font(FYFStyle::Font(17, true)).ColorAndOpacity(FYFStyle::Lime()) ]
 						+ SHorizontalBox::Slot().AutoWidth()
 						[
-							SNew(SYFNeoButton).Label(Mgr->GetSimWorld().ResumeRequested ? TEXT("倒计时后开球") : TEXT("准备继续")).HasIcon(true).Icon(EYFIcon::Play)
+							SNew(SYFNeoButton).Label(Mgr->GetSimWorld().ResumeRequested ? TEXT("倒计时后开球") : Mgr->GetSimWorld().ShootoutDue()?TEXT("进入点球决胜"):TEXT("准备继续")).HasIcon(true).Icon(EYFIcon::Play)
 							.Variant(EYFButtonVariant::Lime).MinHeight(38.f).FontSize(12)
 							.OnClicked(FOnClicked::CreateLambda([Ctx]()
 							{
@@ -2015,8 +2225,11 @@ TSharedRef<SWidget> YFBuildMatchSettlementOverlay(const FYFViewCtx& Ctx, bool bH
 	YSim::FSimMatchWorld WorldCopy = Mgr->GetSimWorld();
 	int32 GlobalMVPId = -1;
 	int32 HomeMVPId = -1;
-	WorldCopy.RecomputeRatingsAndMVP(GlobalMVPId, HomeMVPId);
-	if (bHalfTime && St->SettlementTab == EMatchSettlementTab::Finance)
+	int32 GlobalEntry = -1;
+	WorldCopy.RecomputeRatingsAndMVP(GlobalMVPId, HomeMVPId, &GlobalEntry);
+	    const bool Ordering=bHalfTime && WorldCopy.ShootoutDue() && WorldCopy.Config.bOfferShootoutOrder;
+    const bool ShowFinance=!bHalfTime && !WorldCopy.Ref.Abandoned && !Mgr->IsEventFixture() && !Mgr->IsTrainingSandbox();
+    if (!ShowFinance && St->SettlementTab == EMatchSettlementTab::Finance)
 	{
 		St->SettlementTab = EMatchSettlementTab::Overview;
 	}
@@ -2026,17 +2239,9 @@ TSharedRef<SWidget> YFBuildMatchSettlementOverlay(const FYFViewCtx& Ctx, bool bH
 	const FLinearColor HomeCol = Mgr->GetHomeKitColor();
 	const FLinearColor AwayCol = Mgr->GetAwayKitColor();
 
-	// Find Global MVP entry
-	const YSim::FSimPlayerMatchStat* GlobalMVP = nullptr;
-	for (const auto& PS : WorldCopy.PlayerStats)
-	{
-		if (PS.PlayerId == GlobalMVPId && (PS.Minutes > 0 || PS.bOnPitch))
-		{
-			if (!GlobalMVP || PS.RatingBreakdown.Rating > GlobalMVP->RatingBreakdown.Rating) GlobalMVP = &PS;
-		}
-	}
+	const auto* GlobalMVP = GlobalEntry >= 0 ? &WorldCopy.PlayerStats[GlobalEntry] : nullptr;
 
-	// Scoreband header
+    // Scoreband header
 	TSharedRef<SWidget> ScoreBand = SNew(SYFNeoBox)
 		.FillColor(FYFStyle::NavyDeep()).FillAlpha(0.95f)
 		.BorderColor(FYFStyle::Lime()).ShadowColor(FYFStyle::Violet())
@@ -2062,13 +2267,17 @@ TSharedRef<SWidget> YFBuildMatchSettlementOverlay(const FYFViewCtx& Ctx, bool bH
 			[
 				SNew(SVerticalBox)
 				+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)
-				[ YFMakePill(bHalfTime ? (WorldCopy.Half==1?TEXT("中场休息"):WorldCopy.Half==2?TEXT("常规时间战平 · 准备加时"):TEXT("加时赛中场")) : (WorldCopy.Half==4?TEXT("加时赛结束"):TEXT("全场结束")), bHalfTime ? FYFStyle::Violet() : FYFStyle::Lime(), bHalfTime ? FLinearColor::White : FYFStyle::Ink(), 10, FYFStyle::Ink()) ]
+				[ YFMakePill(bHalfTime ? (WorldCopy.ShootoutDue()?TEXT("加时战平 · 准备点球"):WorldCopy.Half==1?TEXT("中场休息"):WorldCopy.Half==2?TEXT("常规时间战平 · 准备加时"):TEXT("加时赛中场")) : (WorldCopy.Ref.Abandoned?TEXT("不足七人 · 比赛中止"):WorldCopy.Shootout.Started?TEXT("点球决胜"):WorldCopy.Half==4?TEXT("加时赛结束"):TEXT("全场结束")), bHalfTime ? FYFStyle::Violet() : FYFStyle::Lime(), bHalfTime ? FLinearColor::White : FYFStyle::Ink(), 10, FYFStyle::Ink()) ]
 				+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0.f, 4.f, 0.f, 2.f)
 				[ SNew(STextBlock).Text(FText::FromString(FString::Printf(TEXT("%d  -  %d"), WorldCopy.HomeGoals, WorldCopy.AwayGoals))).Font(FYFStyle::NumFont(34, true)).ColorAndOpacity(FLinearColor::White) ]
 				+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)
 				[ SNew(STextBlock).Text_Lambda([Weak=TWeakObjectPtr<AFootballMatchManager>(Mgr)](){
                     if (!Weak.IsValid()) return FText::GetEmpty();
                     const auto& Game=Weak->GetSimWorld();
+                    if (Game.Shootout.Started)
+                        return FText::FromString(FString::Printf(TEXT("点球  %d – %d   ·   %s胜出"),
+                            Game.Shootout.Series.Goals[0],Game.Shootout.Series.Goals[1],
+                            Game.Shootout.Series.Winner==0?TEXT("我方"):TEXT("对方")));
                     const auto Clock=FormatClockMMSS(Game);
                     if (Game.Phase!=YSim::EMatchPhase::HalfTime) return FText::FromString(Clock);
                     return FText::FromString(Clock + (Game.IntervalTicks>0 ?
@@ -2100,18 +2309,20 @@ TSharedRef<SWidget> YFBuildMatchSettlementOverlay(const FYFViewCtx& Ctx, bool bH
 	};
 
 	TSharedRef<SHorizontalBox> TabBar = SNew(SHorizontalBox)
-		+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 6.f, 0.f) [ MakeTabBtn(TEXT("总览"), EMatchSettlementTab::Overview) ]
+		+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 6.f, 0.f) [ MakeTabBtn(Ordering?TEXT("主罚顺序"):TEXT("总览"), EMatchSettlementTab::Overview) ]
 		+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 6.f, 0.f) [ MakeTabBtn(TEXT("数据对比"), EMatchSettlementTab::Stats) ]
-		+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 6.f, 0.f) [ MakeTabBtn(TEXT("关键事件"), EMatchSettlementTab::Events) ]
+		+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 6.f, 0.f) [ MakeTabBtn(TEXT("关键事件（精选）"), EMatchSettlementTab::Events) ]
 		+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 6.f, 0.f) [ MakeTabBtn(TEXT("球员评分"), EMatchSettlementTab::Ratings) ];
-	if (!bHalfTime)
+	if (ShowFinance)
 	{
 		TabBar->AddSlot().AutoWidth().Padding(0.f, 0.f, 6.f, 0.f) [ MakeTabBtn(TEXT("本场财务"), EMatchSettlementTab::Finance) ];
 	}
 
 	// Tab Content
 	TSharedRef<SWidget> TabBody = SNullWidget::NullWidget;
-	if (St->SettlementTab == EMatchSettlementTab::Overview)
+    if (Ordering && St->SettlementTab==EMatchSettlementTab::Overview)
+        TabBody=YFShootoutOrder(Ctx,WorldCopy);
+	else if (St->SettlementTab == EMatchSettlementTab::Overview)
 	{
 		auto MakeKPI = [&](const FString& K, const FString& V, const FString& Sub) -> TSharedRef<SWidget>
 		{
@@ -2160,6 +2371,20 @@ TSharedRef<SWidget> YFBuildMatchSettlementOverlay(const FYFViewCtx& Ctx, bool bH
 		// Compact highlight timeline + quick side-by-side summary so Overview feels rich & balanced
 		TSharedRef<SVerticalBox> KeyEvBox = SNew(SVerticalBox);
 		int32 ShownEv = 0;
+        if (WorldCopy.Shootout.Started)
+        {
+            KeyEvBox->AddSlot().AutoHeight().HAlign(HAlign_Left).Padding(0.f,4.f)
+            [ SNew(SKickSequence).Manager(TWeakObjectPtr<AFootballMatchManager>(Mgr)) ];
+            for (auto It=WorldCopy.Timeline.rbegin();It!=WorldCopy.Timeline.rend();++It)
+            {
+                if (It->Type!="TIE_KICK") continue;
+                KeyEvBox->AddSlot().AutoHeight().Padding(0.f,3.f)
+                [ SNew(STextBlock).Text(FText::FromString(UTF8_TO_TCHAR(It->Commentary.c_str())))
+                    .Font(FYFStyle::Font(10,true)).ColorAndOpacity(FYFStyle::Navy()).AutoWrapText(true) ];
+                break;
+            }
+            ShownEv=4;
+        }
 		for (const auto& E : WorldCopy.Timeline)
 		{
 			if (E.Type != "GOAL" && E.Type != "CARD" && E.Type != "SUB" && E.Type != "PENALTY") continue;
@@ -2249,7 +2474,7 @@ TSharedRef<SWidget> YFBuildMatchSettlementOverlay(const FYFViewCtx& Ctx, bool bH
 						+ SHorizontalBox::Slot().FillWidth(1.f) [ SNew(STextBlock).Text(FText::FromString(TEXT("犯规 / 黄牌"))).Font(FYFStyle::Font(10)).ColorAndOpacity(FYFStyle::Muted()) ]
 						+ SHorizontalBox::Slot().AutoWidth() [ SNew(STextBlock).Text(FText::FromString(FString::Printf(TEXT("%d:%d  /  %d:%d"), H.Fouls, A.Fouls, H.YellowCards, A.YellowCards))).Font(FYFStyle::NumFont(11, true)).ColorAndOpacity(FYFStyle::Navy()) ] ]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 6.f, 0.f, 0.f)
-					[ YFMakePill(FString::Printf(TEXT("本场已换人 %d / 5"), WorldCopy.HomeSubsUsed), FYFStyle::VioletSoft(), FYFStyle::Navy(), 9, FYFStyle::Violet()) ]
+					[ YFMakePill(FString::Printf(TEXT("本场已换人 %d / %d"), WorldCopy.HomeSubsUsed, WorldCopy.SubstitutionLimit()), FYFStyle::VioletSoft(), FYFStyle::Navy(), 9, FYFStyle::Violet()) ]
 				]
 			];
 
@@ -2263,7 +2488,7 @@ TSharedRef<SWidget> YFBuildMatchSettlementOverlay(const FYFViewCtx& Ctx, bool bH
 						SNew(SHorizontalBox)
 						+ SHorizontalBox::Slot().FillWidth(1.f).Padding(0.f, 0.f, 6.f, 0.f) [ MakeKPI(TEXT("控球率"), FString::Printf(TEXT("%.1f%% : %.1f%%"), WorldCopy.GetHomePossessionPct(), WorldCopy.GetAwayPossessionPct()), TEXT("按实时控球秒数折算")) ]
 						+ SHorizontalBox::Slot().FillWidth(1.f).Padding(6.f, 0.f) [ MakeKPI(TEXT("射门数"), FString::Printf(TEXT("%d : %d"), H.Shots, A.Shots), FString::Printf(TEXT("射正 %d : %d"), H.ShotsOnTarget, A.ShotsOnTarget)) ]
-						+ SHorizontalBox::Slot().FillWidth(1.f).Padding(6.f, 0.f) [ MakeKPI(TEXT("预期进球 xG"), FString::Printf(TEXT("%.2f : %.2f"), H.XG, A.XG), TEXT("每次射门综合质量累加")) ]
+						+ SHorizontalBox::Slot().FillWidth(1.f).Padding(6.f, 0.f) [ MakeKPI(TEXT("预期进球 xG"), FString::Printf(TEXT("%.2f : %.2f"), H.XG, A.XG), TEXT("射门前机会估算，不含决胜点球")) ]
 						+ SHorizontalBox::Slot().FillWidth(1.f).Padding(6.f, 0.f, 0.f, 0.f) [ MakeKPI(TEXT("传球成功率"), FString::Printf(TEXT("%.1f%% : %.1f%%"), H.GetPassAccuracyPct(), A.GetPassAccuracyPct()), FString::Printf(TEXT("%d/%d vs %d/%d"), H.PassesCompleted, H.PassesAttempted, A.PassesCompleted, A.PassesAttempted)) ]
 					]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 12.f) [ MvpCard ]
@@ -2344,7 +2569,7 @@ TSharedRef<SWidget> YFBuildMatchSettlementOverlay(const FYFViewCtx& Ctx, bool bH
 		{
 			const auto& PS = WorldCopy.PlayerStats[Idx];
 			const bool bSel = (St->SelectedRatingStatIdx == Idx);
-			const bool bGlobalMVP = (PS.PlayerId == GlobalMVPId && GlobalMVPId >= 0);
+			const bool bGlobalMVP = (Idx == GlobalEntry);
 			LeftList->AddSlot().AutoHeight().Padding(0.f, 2.f)
 			[
 				SNew(SButton).ButtonStyle(&FCoreStyle::Get().GetWidgetStyle<FButtonStyle>("NoBorder")).ContentPadding(0.f)
@@ -2597,15 +2822,16 @@ TSharedRef<SWidget> YFBuildMatchSettlementOverlay(const FYFViewCtx& Ctx, bool bH
 	if (bHalfTime)
 	{
 		Footer->AddSlot().FillWidth(1.f) [ SNew(SSpacer) ];
+        if (!WorldCopy.ShootoutDue())
 		Footer->AddSlot().AutoWidth().Padding(0.f, 0.f, 10.f, 0.f)
 		[
-			SNew(SYFNeoButton).Label(FString::Printf(TEXT("中场阵容调整（已换 %d/5）"), WorldCopy.HomeSubsUsed))
+			SNew(SYFNeoButton).Label(FString::Printf(TEXT("中场阵容调整（已换 %d/%d）"), WorldCopy.HomeSubsUsed, WorldCopy.SubstitutionLimit()))
 			.HasIcon(true).Icon(EYFIcon::Pitch).Variant(EYFButtonVariant::Navy).MinHeight(42.f).FontSize(12)
 			.OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.State->bShowHalfTimeSquad = true; Ctx.Refresh(); return FReply::Handled(); }))
 		];
 		Footer->AddSlot().AutoWidth()
 		[
-			SNew(SYFNeoButton).Label(Mgr->GetSimWorld().ResumeRequested ? TEXT("倒计时后开球") : TEXT("准备继续")).HasIcon(true).Icon(EYFIcon::Play)
+			SNew(SYFNeoButton).Label(Mgr->GetSimWorld().ResumeRequested ? TEXT("倒计时后开球") : Mgr->GetSimWorld().ShootoutDue()?TEXT("进入点球决胜"):TEXT("准备继续")).HasIcon(true).Icon(EYFIcon::Play)
 			.Variant(EYFButtonVariant::Lime).MinWidth(156.f).MinHeight(42.f).FontSize(13)
 			.OnClicked(FOnClicked::CreateLambda([Ctx]()
 			{
@@ -2619,8 +2845,11 @@ TSharedRef<SWidget> YFBuildMatchSettlementOverlay(const FYFViewCtx& Ctx, bool bH
 	{
 		Footer->AddSlot().FillWidth(1.f).VAlign(VAlign_Center).HAlign(HAlign_Left)
 		[
-			HomeMVPId >= 0
-				? YFMakePill(TEXT("本队已达成单场 MVP 评定标准（队内最高且 ≥ 7.5）"), FYFStyle::OkSoft(), FYFStyle::Ok(), 9, FYFStyle::Ok())
+			WorldCopy.Ref.Abandoned ? YFMakePill(TEXT("场上人数不足七人，本场不结算，可重新比赛"), FYFStyle::VioletSoft(), FYFStyle::Navy(), 10, FYFStyle::Muted()) :
+            Mgr->ReportNeedsRetry() ? YFMakePill(TEXT("赛报保存失败，返回时重试，尚未结算"), FYFStyle::VioletSoft(), FYFStyle::Danger(), 10, FYFStyle::Muted()) :
+            Mgr->IsEventFixture() ? YFMakePill(TEXT("活动赛不推进联赛，返回后在活动页查看结算状态"), FYFStyle::VioletSoft(), FYFStyle::Navy(), 10, FYFStyle::Muted()) :
+            HomeMVPId >= 0
+                ? YFMakePill(TEXT("本队已达成单场 MVP 评定标准（队内最高且 ≥ 7.5）"), FYFStyle::OkSoft(), FYFStyle::Ok(), 9, FYFStyle::Ok())
 				: YFMakePill(TEXT("本队暂无球员达到 ≥ 7.5 名望 MVP 门槛"), FYFStyle::VioletSoft(), FYFStyle::Muted(), 9, FYFStyle::Muted())
 		];
 		Footer->AddSlot().AutoWidth()
@@ -2630,13 +2859,6 @@ TSharedRef<SWidget> YFBuildMatchSettlementOverlay(const FYFViewCtx& Ctx, bool bH
 			.OnClicked(FOnClicked::CreateLambda([Ctx]()
 			{
 				const bool bWasTrain = Ctx.MatchMgr && Ctx.MatchMgr->IsTrainingSandbox();
-				if (Ctx.GI && !Ctx.GI->PendingEventId.IsEmpty() && Ctx.MatchMgr && !bWasTrain)
-				{
-					const auto& W2 = Ctx.MatchMgr->GetSimWorld();
-					Ctx.GI->SettleEventStageAsync(Ctx.GI->PendingEventId, Ctx.GI->PendingStageId, W2.HomeGoals, W2.AwayGoals, true);
-					Ctx.GI->PendingEventId.Reset();
-					Ctx.GI->PendingStageId.Reset();
-				}
 				Ctx.State->SettlementTab = EMatchSettlementTab::Overview;
 				Ctx.State->SelectedRatingStatIdx = -1;
 				if (Ctx.MatchMgr) Ctx.MatchMgr->EndMatchAndReturnToHub(!bWasTrain);
@@ -2692,14 +2914,88 @@ TSharedRef<SWidget> YFBuildLiveMatchHUD(const FYFViewCtx& Ctx)
 	// Hide all live in-match HUD elements whenever Pause / Half-Time / Full-Time modal is open (zero bleed-through!)
 	if (!bShowModalOverlay)
 	{
-    Overlay->AddSlot().HAlign(HAlign_Fill).VAlign(VAlign_Fill)
+    const auto Live=SNew(SOverlay);
+    Live->SetVisibility(TAttribute<EVisibility>::CreateLambda([WeakMgr](){
+        return WeakMgr.IsValid() && WeakMgr->ShowingReview()?EVisibility::Collapsed:EVisibility::SelfHitTestInvisible;
+    }));
+    Overlay->AddSlot()[Live];
+    Live->AddSlot().HAlign(HAlign_Fill).VAlign(VAlign_Fill)
     [
         SNew(SMatchPlayerNames).Manager(WeakMgr)
+    ];
+    Live->AddSlot()[SNew(SOffsideDiagram).Manager(WeakMgr)];
+    Live->AddSlot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(FMargin(20.f,62.f,0.f,0.f))
+    [
+        SNew(SBox).Visibility_Lambda([WeakMgr](){
+            return WeakMgr.IsValid() && WeakMgr->GetSimWorld().Shootout.Started ?
+                EVisibility::HitTestInvisible:EVisibility::Collapsed;
+        }) [ SNew(SKickSequence).Manager(WeakMgr) ]
+    ];
+    Live->AddSlot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(FMargin(20.f,62.f,0.f,0.f))
+    [
+        SNew(SBorder).BorderImage(FYFStyle::RoundedBrush(4.f)).BorderBackgroundColor(FYFStyle::NavyDeep()).Padding(FMargin(9.f,4.f))
+        .Visibility_Lambda([WeakMgr]() {
+            if (!WeakMgr.IsValid() || WeakMgr->IsMatchPaused()) return EVisibility::Collapsed;
+            const auto& W=WeakMgr->GetSimWorld();
+            const bool TakingPenalty=W.bIsPenaltyKick && W.Config.bHumanControlsHome &&
+                W.SetPieceTeam==0 && W.RestartStage==YSim::ERestartStage::Ready;
+            if (!W.Shootout.Started && W.Phase!=YSim::EMatchPhase::HalfTime && W.Phase!=YSim::EMatchPhase::FullTime)
+                for (const auto& P:W.Players)
+                    if (P.Care.Outside() || P.Care.Checking()) return EVisibility::HitTestInvisible;
+            return W.Ref.Countdown()>0 || W.CanWaitForOutlet() || TakingPenalty ?
+                EVisibility::HitTestInvisible:EVisibility::Collapsed;
+        })
+        [
+            SNew(STextBlock).Font(FYFStyle::Font(12,true)).ColorAndOpacity(FYFStyle::Lime())
+            .Text_Lambda([WeakMgr]() {
+                if (!WeakMgr.IsValid()) return FText::GetEmpty();
+                const auto& W=WeakMgr->GetSimWorld();
+                const auto& Ref=W.Ref;
+                if (!Ref.Countdown() && !W.CanWaitForOutlet())
+                {
+                    FString Line;
+                    for (const auto& P:W.Players)
+                    {
+                        if (!P.Care.Outside() && !P.Care.Checking()) continue;
+                        if (!Line.IsEmpty()) Line+=TEXT("    ");
+                        Line+=ShortMatchName(UTF8_TO_TCHAR(P.Profile.Name.c_str()));
+                        if (P.Care.Checking()) Line+=TEXT("  场内评估");
+                        else if (!P.Care.Restarted) Line+=TEXT("  场边待复赛");
+                        else if (P.Care.TicksLeft>0)
+                            Line+=FString::Printf(TEXT("  离场 %d 秒"),(60*P.Care.TicksLeft+W.TicksPerMinute()-1)/W.TicksPerMinute());
+                        else Line+=TEXT("  等待回场许可");
+                    }
+                    if (!Line.IsEmpty() && !(W.bIsPenaltyKick && W.Config.bHumanControlsHome &&
+                        W.SetPieceTeam==0 && W.RestartStage==YSim::ERestartStage::Ready))
+                        return FText::FromString(Line);
+                }
+                if (W.bIsPenaltyKick)
+                    return FText::FromString(TEXT("E  助跑变速  ·  助跑结束后佯踢将被出示黄牌"));
+                if (!Ref.Countdown())
+                    return FText::FromString(Ref.DelaySteps>0?TEXT("等待接应  ·  松开长传键发球"):
+                        TEXT("按住长传键 I / 手柄右面键等待接应"));
+                return FText::FromString(FString::Printf(TEXT("%s  ·  %d 秒%s"),
+                    Ref.Holding>=0?TEXT("门将持球"):TEXT("请尽快开球"),Ref.Countdown(),
+                    W.CanWaitForOutlet()?TEXT("  ·  松开发球"):TEXT("")));
+            })
+        ]
+    ];
+    Live->AddSlot().HAlign(HAlign_Center).VAlign(VAlign_Top).Padding(FMargin(0,66,0,0))
+    [
+        SNew(SBorder).BorderImage(FYFStyle::RoundedBrush(5.f)).BorderBackgroundColor(FYFStyle::NavyDeep()).Padding(FMargin(10.f,4.f))
+        .Visibility_Lambda([WeakMgr]() {
+            return WeakMgr.IsValid() && !WeakMgr->IsMatchPaused() && !WeakMgr->GetTrackingNotice().IsEmpty() ?
+                EVisibility::HitTestInvisible:EVisibility::Collapsed;
+        })
+        [
+            SNew(STextBlock).Font(FYFStyle::Font(11,true)).ColorAndOpacity(FLinearColor::White)
+            .Text_Lambda([WeakMgr](){return WeakMgr.IsValid()?FText::FromString(WeakMgr->GetTrackingNotice()):FText::GetEmpty();})
+        ]
     ];
 	// 1) Top-Left Broadcast Scorebug: [Color] [Crest] ABBR [H - A] ABBR [Crest] [Color] | MM:SS [1H/2H] [待换N]
 	const FLinearColor HomeCol = Mgr->GetHomeKitColor();
 	const FLinearColor AwayCol = Mgr->GetAwayKitColor();
-	Overlay->AddSlot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(FMargin(20.f, 16.f))
+	Live->AddSlot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(FMargin(20.f, 16.f))
 	[
 		SNew(SYFNeoBox)
 		.FillColor(FYFStyle::NavyDeep()).FillAlpha(0.92f)
@@ -2714,6 +3010,7 @@ TSharedRef<SWidget> YFBuildLiveMatchHUD(const FYFViewCtx& Ctx)
 			[ MakeCrestOrAbbrBadge(Ctx, Mgr->GetHomeClubCrest(), Mgr->GetHomeClubAbbr(), HomeCol, 22.f) ]
 			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(0.f, 6.f, 8.f, 6.f))
 			[ SNew(STextBlock).Text(FText::FromString(Mgr->GetHomeClubAbbr())).Font(FYFStyle::NumFont(14, true)).ColorAndOpacity(FLinearColor::White) ]
+            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center) [ DismissalMark(WeakMgr,0) ]
 			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0.f, 4.f)
 			[
 				SNew(SBorder).BorderImage(FYFStyle::RoundedBrush(5.f)).BorderBackgroundColor(FYFStyle::NavySoft()).Padding(FMargin(10.f, 3.f))
@@ -2729,6 +3026,7 @@ TSharedRef<SWidget> YFBuildLiveMatchHUD(const FYFViewCtx& Ctx)
 			]
 			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(8.f, 6.f, 5.f, 6.f))
 			[ SNew(STextBlock).Text(FText::FromString(Mgr->GetAwayClubAbbr())).Font(FYFStyle::NumFont(14, true)).ColorAndOpacity(FLinearColor::White) ]
+            + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center) [ DismissalMark(WeakMgr,1) ]
 			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(FMargin(0.f, 4.f, 8.f, 4.f))
 			[ MakeCrestOrAbbrBadge(Ctx, Mgr->GetAwayClubCrest(), Mgr->GetAwayClubAbbr(), AwayCol, 22.f) ]
 			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Fill)
@@ -2740,22 +3038,34 @@ TSharedRef<SWidget> YFBuildLiveMatchHUD(const FYFViewCtx& Ctx)
 				SNew(SHorizontalBox)
 				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0.f, 0.f, 6.f, 0.f)
 				[
-					SNew(STextBlock).Font(FYFStyle::NumFont(14, true)).ColorAndOpacity(FLinearColor::White)
+					SNew(STextBlock).Font(FYFStyle::Font(14, true)).ColorAndOpacity(FLinearColor::White)
 					.Text_Lambda([WeakMgr]()
 					{
 						if (!WeakMgr.IsValid()) return FText::GetEmpty();
-						return FText::FromString(FormatClockMMSS(WeakMgr->GetSimWorld()));
+						const auto& Current=WeakMgr->GetSimWorld();
+                        if (Current.Shootout.Started)
+                            return FText::FromString(FString::Printf(TEXT("点球 %d – %d"),
+                                Current.Shootout.Series.Goals[0],Current.Shootout.Series.Goals[1]));
+                        return FText::FromString(FormatClockMMSS(Current));
 					})
 				]
 				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 				[
 					SNew(SBorder).BorderImage(FYFStyle::RoundedBrush(4.f)).BorderBackgroundColor(FYFStyle::Violet()).Padding(FMargin(5.f, 2.f))
 					[
-						SNew(STextBlock).Font(FYFStyle::NumFont(9, true)).ColorAndOpacity(FLinearColor::White)
+						SNew(STextBlock).Font(FYFStyle::Font(9, true)).ColorAndOpacity(FLinearColor::White)
 						.Text_Lambda([WeakMgr]()
 						{
 							if (!WeakMgr.IsValid()) return FText::GetEmpty();
 							const auto& Game=WeakMgr->GetSimWorld();
+                            if (Game.Shootout.InProgress())
+                            {
+                                const auto& S=Game.Shootout;
+                                return FText::FromString(FString::Printf(TEXT("第%d轮  %s队"),
+                                    S.Round(),S.Taker<11?TEXT("主"):TEXT("客")));
+                            }
+                            if (Game.ShootoutDue()) return FText::FromString(TEXT("120′"));
+                            if (Game.Ref.Abandoned) return FText::FromString(TEXT("中止"));
                             if (Game.Phase==YSim::EMatchPhase::FullTime) return FText::FromString(TEXT("FT"));
                             if (Game.Phase==YSim::EMatchPhase::HalfTime)
                                 return FText::FromString(Game.Half==2?TEXT("90′"):TEXT("HT"));
@@ -2773,7 +3083,7 @@ TSharedRef<SWidget> YFBuildLiveMatchHUD(const FYFViewCtx& Ctx)
                     {
                         if (!WeakMgr.IsValid()) return EVisibility::Collapsed;
                         const auto& W=WeakMgr->GetSimWorld();
-                        const bool Hold=!W.IsClockRunning() && W.Phase!=YSim::EMatchPhase::HalfTime &&
+                        const bool Hold=!W.Shootout.Started && !W.IsClockRunning() && W.Phase!=YSim::EMatchPhase::HalfTime &&
                             W.Phase!=YSim::EMatchPhase::FullTime;
                         return Hold?EVisibility::HitTestInvisible:EVisibility::Collapsed;
                     })
@@ -2796,7 +3106,7 @@ TSharedRef<SWidget> YFBuildLiveMatchHUD(const FYFViewCtx& Ctx)
 	];
 
 	// 2) Top-Center Substitution Rectangular Banner: [↓ Red] [Out Name] | [In Name] [↑ Green] (3s each!)
-	Overlay->AddSlot().HAlign(HAlign_Center).VAlign(VAlign_Top).Padding(FMargin(0.f, 16.f, 0.f, 0.f))
+	Live->AddSlot().HAlign(HAlign_Center).VAlign(VAlign_Top).Padding(FMargin(0.f, 16.f, 0.f, 0.f))
 	[
 		SNew(SBox).MinDesiredWidth(300.f)
 		.Visibility_Lambda([WeakMgr]()
@@ -2820,7 +3130,7 @@ TSharedRef<SWidget> YFBuildLiveMatchHUD(const FYFViewCtx& Ctx)
 					.Text_Lambda([WeakMgr]()
 					{
 						FSubBannerDisplay B;
-						return (WeakMgr.IsValid() && WeakMgr->GetActiveSubBanner(B)) ? FText::FromString(ShortMatchName(B.OutName)) : FText::GetEmpty();
+						return (WeakMgr.IsValid() && WeakMgr->GetActiveSubBanner(B)) ? FText::FromString(FString::Printf(TEXT("#%d  %s"), B.OutNumber, *ShortMatchName(B.OutName))) : FText::GetEmpty();
 					})
 				]
 				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(14.f, 0.f)
@@ -2841,7 +3151,7 @@ TSharedRef<SWidget> YFBuildLiveMatchHUD(const FYFViewCtx& Ctx)
 					.Text_Lambda([WeakMgr]()
 					{
 						FSubBannerDisplay B;
-						return (WeakMgr.IsValid() && WeakMgr->GetActiveSubBanner(B)) ? FText::FromString(ShortMatchName(B.InName)) : FText::GetEmpty();
+						return (WeakMgr.IsValid() && WeakMgr->GetActiveSubBanner(B)) ? FText::FromString(FString::Printf(TEXT("#%d  %s"), B.InNumber, *ShortMatchName(B.InName))) : FText::GetEmpty();
 					})
 				]
 				+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(10.f, 0.f, 0.f, 0.f)
@@ -2851,7 +3161,7 @@ TSharedRef<SWidget> YFBuildLiveMatchHUD(const FYFViewCtx& Ctx)
 	];
 
 	// 3) Top-Center Match Event Banner (Goal / Card / Skill / SetPiece — offset cleanly below sub banner)
-	Overlay->AddSlot().HAlign(HAlign_Center).VAlign(VAlign_Top).Padding(FMargin(0.f, 74.f, 0.f, 0.f))
+	Live->AddSlot().HAlign(HAlign_Center).VAlign(VAlign_Top).Padding(FMargin(0.f, 74.f, 0.f, 0.f))
 	[
 		SNew(SYFNeoBox).FillColor(FYFStyle::Violet()).FillAlpha(0.88f).BorderColor(FYFStyle::Lime()).ShadowColor(FYFStyle::NavyDeep()).ContentPadding(FMargin(22.f, 8.f))
 		.Visibility_Lambda([WeakMgr]()
@@ -2870,7 +3180,7 @@ TSharedRef<SWidget> YFBuildLiveMatchHUD(const FYFViewCtx& Ctx)
 	];
 
 	// 4) Top-Right: Clean Pause Button
-	Overlay->AddSlot().HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(FMargin(0.f, 16.f, 20.f, 0.f))
+	Live->AddSlot().HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(FMargin(0.f, 16.f, 20.f, 0.f))
 	[
 		SNew(SYFNeoButton).Label(TEXT("暂停")).HasIcon(true).Icon(EYFIcon::Pause)
             .Visibility_Lambda([WeakMgr]() {
@@ -2891,11 +3201,79 @@ TSharedRef<SWidget> YFBuildLiveMatchHUD(const FYFViewCtx& Ctx)
 	// 5) Bottom-Center: Upgraded Accurate Pitch Radar Minimap
 	if (St->bShowMatchRadar)
 	{
-		Overlay->AddSlot().HAlign(HAlign_Center).VAlign(VAlign_Bottom).Padding(FMargin(0.f, 0.f, 0.f, 18.f))
+		Live->AddSlot().HAlign(HAlign_Center).VAlign(VAlign_Bottom).Padding(FMargin(0.f, 0.f, 0.f, 18.f))
 		[
 			SNew(SFootballPitchRadar).MatchManager(WeakMgr)
 		];
 	}
+    Overlay->AddSlot()[SNew(SMatchReplayOverlay).Manager(WeakMgr)];
+    // These buttons operate on the in-memory clip only. Keep keyboard focus
+    // on the viewport, including after the player clicks to change angles.
+    // The overlay starts collapsed. Its first prepass can have zero allotted
+    // area. Wrap at the available width without ever scaling text to zero.
+    auto ReplayTools=SNew(SWrapBox).UseAllottedSize(true).PreferredSize(820.f)
+        .HAlign(HAlign_Right).InnerSlotPadding(FVector2D(4,4))
+        .Visibility_Lambda([WeakMgr](){
+            return WeakMgr.IsValid() && WeakMgr->ShowingReview()?EVisibility::SelfHitTestInvisible:EVisibility::Collapsed;
+        });
+    auto Tool=[&](int32 Action,const TCHAR* Label)
+    {
+        ReplayTools->AddSlot()
+        [
+            SNew(SButton).IsFocusable(false)
+            .ButtonStyle(FCoreStyle::Get(),TEXT("NoBorder"))
+            .ContentPadding(FMargin(0))
+            .Visibility_Lambda([WeakMgr,Action](){
+                const auto* Clip=WeakMgr.IsValid()?WeakMgr->ReviewGraphic():nullptr;
+                return Clip && (Action< -1 || Clip->Switchable())?EVisibility::Visible:EVisibility::Collapsed;
+            })
+            .OnClicked_Lambda([WeakMgr,Action](){
+                if (WeakMgr.IsValid())
+                {
+                    if (Action==-5) WeakMgr->NudgeReview(-1);
+                    else if (Action==-4) WeakMgr->NudgeReview(1);
+                    else if (Action==-3) WeakMgr->RepeatReview();
+                    else if (Action==-2) WeakMgr->HoldReview();
+                    else WeakMgr->SetReviewView(Action);
+                }
+                return FReply::Handled();
+            })
+            [
+                SNew(SBorder).BorderImage(FYFStyle::RoundedBrush(5.f)).Padding(FMargin(10,7))
+                .BorderBackgroundColor_Lambda([WeakMgr,Action](){
+                    const auto* Clip=WeakMgr.IsValid()?WeakMgr->ReviewGraphic():nullptr;
+                    const bool Selected=Clip && ((Action>=-1 && Action==Clip->Official) || (Action==-2 && Clip->Held));
+                    return FSlateColor(Selected?FYFStyle::Violet():FYFStyle::WithAlpha(FYFStyle::NavyDeep(),.94f));
+                })
+                [
+                    SNew(STextBlock).Font(FYFStyle::Font(10,true)).ColorAndOpacity(FLinearColor::White)
+                    .Text_Lambda([WeakMgr,Action,Label](){
+                        const auto* Clip=WeakMgr.IsValid()?WeakMgr->ReviewGraphic():nullptr;
+                        return FText::FromString(Action==-2 && Clip && Clip->Held?TEXT("继续"):Label);
+                    })
+                ]
+            ]
+        ];
+    };
+    Tool(-1,TEXT("1 转播")); Tool(0,TEXT("6 主裁")); Tool(1,TEXT("7 第一助理"));
+    Tool(2,TEXT("8 第二助理")); Tool(3,TEXT("9 第四官员"));
+    Tool(-5,TEXT("前一帧")); Tool(-2,TEXT("暂停")); Tool(-4,TEXT("后一帧")); Tool(-3,TEXT("重看"));
+    Overlay->AddSlot().HAlign(HAlign_Fill).VAlign(VAlign_Top).Padding(16,16,164,0)
+    [
+        ReplayTools
+    ];
+    Overlay->AddSlot().HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(0,16,20,0)
+    [
+        SNew(SYFNeoButton).Label(TEXT("跳过回放  ↵")).FontSize(11).MinHeight(35)
+        .Variant(EYFButtonVariant::Cream).ContentPadding(FMargin(14,6))
+        .Visibility_Lambda([WeakMgr](){
+            return WeakMgr.IsValid() && WeakMgr->ShowingReview()?EVisibility::Visible:EVisibility::Collapsed;
+        })
+        .OnClicked(FOnClicked::CreateLambda([WeakMgr](){
+            if (WeakMgr.IsValid()) WeakMgr->SkipReview();
+            return FReply::Handled();
+        }))
+    ];
 	} // end if (!bShowModalOverlay)
 
 	// 8) Modal Overlays: Pause / Half-Time Settlement / Full-Time Settlement

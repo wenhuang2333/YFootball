@@ -1,6 +1,9 @@
 #include "PlayerPerformance.h"
+#include "SimCore/WhistleMotion.h"
+#include "SimCore/RestartPose.h"
+#include "PlayerContactStage.inl"
 
-void FPlayerPresentation::Observe(const YSim::FSimMatchWorld& W,int32 I,float Dt,const FVector& Display)
+void FPlayerPresentation::Observe(const YSim::FSimMatchWorld& W,int32 I,float Dt,const FVector& Display,const FPlayerContactTrack* Contacts)
 {
     if(I<0 || I>=int32(W.Players.size()))return;
     const auto& P=W.Players[I];
@@ -9,18 +12,41 @@ void FPlayerPresentation::Observe(const YSim::FSimMatchWorld& W,int32 I,float Dt
     Air.Observe(W,P,Dt,Display.IsNearlyZero()?nullptr:&Prior);
     Receipt.Observe(W,P,Dt);
     Corner.Observe(W,P,Dt);
-    Jostle.Read(W,P,Dt);
+    SharedContact=Contacts!=nullptr;
+    Contest=Contacts?*Contacts:FPlayerContactTrack{};
+    if(SharedContact)Jostle={};
+    else Jostle.Read(W,P,Dt);
     const bool Entering=!Observed || Phase!=W.Phase;
     const int32 LastOwner=Owner;
     PhaseAge=Entering?0:PhaseAge+Dt;
     Observed=true;
     Phase=W.Phase;
+    TimeSinceWhistle=-1.f;
+    if (Phase==PhaseType::SetPiece && W.Reacting())
+    {
+        TimeSinceWhistle=float(W.WorldStep()-W.Ref.SignalStep)*YSim::SimFixedDt;
+        const bool Participant=P.WhistleRole==YSim::EWhistleRole::Challenger ||
+            P.WhistleRole==YSim::EWhistleRole::Fouled;
+        const auto Spot=Participant?W.Ref.Crew[0].Pos:W.SetPieceSpot;
+        DecisionLook=FVector(Spot.X*100.f,Spot.Y*100.f,Participant?160.f:30.f);
+    }
     Owner=W.Ball.OwnerIdx;
+    ReadingPlay=false;
+    GlanceSide=0;
+    if(Phase==PhaseType::LivePlay && !P.Profile.bIsGK && !P.Unavailable() && P.Team>=0 && P.Team<2 &&
+       !(W.Config.bHumanControlsHome && W.HumanControlledIdx==I)){
+        const auto& Look=W.GetTacticalState().Team[P.Team].Look;
+        ReadingPlay=Look.Viewer==I && Look.Active==W.WorldStep()+1u;
+        if(ReadingPlay)GlanceSide=Look.GlanceSide(I,W.WorldStep());
+    }
     KeeperIncoming=P.Profile.bIsGK && Owner<0 && W.Ball.LastTouchTeam!=P.Team;
     Deflection=P.Profile.bIsGK && W.Ball.LastTouchPlayerIdx==I &&
         W.Ball.OwnerIdx<0 && W.Phase==PhaseType::LivePlay && !W.GoalNet.End;
     Time=W.MatchMinutes;
     Remaining=W.PhaseTimer;
+    if(W.bIsPenaltyKick && Phase==PhaseType::SetPiece && P.Profile.bIsGK &&
+       Owner>=0 && Owner<int32(W.Players.size()) && W.Players[Owner].Team!=P.Team)
+        Remaining=YSim::RestartPose::UntilPenalty(W.Players[Owner],Remaining);
     Defending=Owner>=0 && Owner<int32(W.Players.size()) && W.Players[Owner].Team!=P.Team;
     TeamOnBall=Owner>=0 && !Defending;
     InBox=P.bInCornerBoxReady;
@@ -28,7 +54,7 @@ void FPlayerPresentation::Observe(const YSim::FSimMatchWorld& W,int32 I,float Dt
     BallVelocity=FVector(W.Ball.Vel.X,W.Ball.Vel.Y,W.Ball.Vel.Z);
     Pressure=100.f;
     if(Owner==I || P.BraceTime>0){
-        for(const auto& D:W.Players)if(D.Team!=P.Team && !D.bSentOff)
+        for(const auto& D:W.Players)if(D.Team!=P.Team && !D.Unavailable())
             Pressure=FMath::Min(Pressure,(D.Pos-P.Pos).Len2D());
     }
     // Sample the height before the simulation has settled a receipt to the ground.
@@ -93,12 +119,22 @@ void FPlayerPresentation::Observe(const YSim::FSimMatchWorld& W,int32 I,float Dt
             const FVector Difference=Delta-BallVelocity*ETA;
             const double Height=W.Ball.Pos.Z+BallVelocity.Z*ETA-4.905*ETA*ETA;
             WallGesture=Difference.Size2D()<.52 && ETA>0 && ETA<.62 ?
-                (Height>1.6?TEXT("WallJump"):Height>.7?TEXT("WallHit"):TEXT("WallCharge")):
+                (Height>.7?TEXT("WallHit"):TEXT("WallCharge")):
                 (P.Index%2?TEXT("WallBreak"):TEXT("WallDuck"));
             WallReact=true;
         }
-        if(RestartTime>1.f)InWall=false;
+        if (P.WallFrame>=0 && P.InRestartWall)
+        {
+            InWall=WallReact=true;
+            WallGesture=TEXT("WallJump");
+            RestartTime=P.WallFrame/60.f;
+        }
+        else if (WallGesture==TEXT("WallJump") || RestartTime>1.f) InWall=false;
     }
+    if(SharedContact){
+        if(P.InRestartWall || Line.Active())Line.Read(W,P,Dt);
+        InWall=Line.Active();
+    }else Line={};
 }
 
 void FPlayerPresentation::StartCue(FName Name,bool Mirror,float Rate,float Start)
@@ -111,9 +147,33 @@ void FPlayerPresentation::StartCue(FName Name,bool Mirror,float Rate,float Start
 
 bool FPlayerPresentation::Apply(TArray<FTransform>& B,float Override) const
 {
-    if(!Clip)return false;
-    auto Pose=FPlayerMotionBank::Get().At(*Clip,Override>=0?Override:Frame,Mirrored);
-    return Binding.Apply(Pose,B,KeepYaw,Weight,UpperOnly,IsStride && Override<0 ? &Strides:nullptr);
+    const auto& Bank=FPlayerMotionBank::Get();
+    bool Applied=false;
+    if(Clip){
+        const auto Pose=Bank.At(*Clip,Override>=0?Override:Frame,MirrorSample());
+        Applied=Binding.Apply(Pose,B,KeepYaw,Weight,UpperOnly,IsStride && Override<0 ? &Strides:nullptr);
+    }
+    if(WallChosen && Override<0.f && Applied){
+        if(Line.Guard>.001f && Line.Slot>=0 && Line.Slot<4){
+            static const FName Protect[]={TEXT("WallFree_2"),TEXT("WallFree_3"),TEXT("WallFree_4"),TEXT("WallFree_5")};
+            if(const auto* Layer=Bank.Find(Protect[Line.Slot]))
+                Binding.Apply(Bank.At(*Layer,Line.GuardFrame,false),B,false,Line.Guard,true);
+        }
+        if(Line.Recoil>.001f){
+            if(const auto* Layer=Bank.Find(TEXT("WallHit")))
+                Binding.Apply(Bank.At(*Layer,Line.RecoilFrame,Line.Mirror),B,false,Line.Recoil,true);
+        }else if(Line.Hush>.001f){
+            if(const auto* Layer=Bank.Find(TEXT("WallDuck")))
+                Binding.Apply(Bank.At(*Layer,18.f+Line.Since*35.f,Line.Mirror),B,false,.35f*Line.Hush,true);
+        }
+    }else if(OverlayContact && !OnCue && !Throwing && !Trapping && !Rising && Override<0.f){
+        if(const auto* Layer=Bank.Find(Contest.Take)){
+            const auto Sample=Bank.At(*Layer,Contest.Frame,Contest.Mirror);
+            Binding.Apply(Sample,B,false,Contest.Weight,true);
+        }
+    }
+    // Only a full base take is eligible for authored ground and ball fitting.
+    return Applied;
 }
 
 void FPlayerPresentation::Choose(const YSim::FSimPlayer& P,const FVector& Ball,const FTransform& Body,
@@ -124,6 +184,11 @@ void FPlayerPresentation::Choose(const YSim::FSimPlayer& P,const FVector& Ball,c
     using RT=YSim::ESetPieceType;
     using State=YSim::EMatchPhase;
     const auto& Bank=FPlayerMotionBank::Get();
+    const FFootballClip* LastTake=Clip;
+    const float PreviousSample=Frame;
+    WallChosen=false;
+    const bool HadLeftSource=BakedLeft;
+    BakedLeft=false;
     PreviousName=MotionName;
     WasStride=IsStride;IsStride=false;
     PreviousMirror=Mirrored;
@@ -156,16 +221,43 @@ void FPlayerPresentation::Choose(const YSim::FSimPlayer& P,const FVector& Ball,c
     LastSpeed=Speed;LastFacing=TravelYaw;HasFacing=true;
     LaunchAge+=Dt;PivotAge+=Dt;
     Flinch=FMath::Max(RecoveryLoad,FMath::Max(0.f,Flinch-Dt*2.9f));
+    const auto& ContactEvent=Contest.Interaction.Event;
+    Flinch=FMath::Max(Flinch,ContactEvent.Blink());
+    if(Line.Active())Flinch=FMath::Max(Flinch,FMath::Max(.96f*Line.Recoil,.43f*Line.Hush));
+    OverlayContact=SharedContact && !Contest.Take.IsNone() && !Contest.Full &&
+        Cue.IsNone() && !Strike && !Hit && !Air.Active && !Receipt.Marker && P.SkillTimer<=0.f &&
+        (ContactEvent.Stopped() || (!Keeper && Recovery<=0.f && P.AirLeapTimer<=0.f && P.SettleTime<=0.f));
     const float OldFatigue=Fatigue;
     Fatigue=FMath::FInterpTo(OldFatigue,1.f-FMath::SmoothStep(23.f,76.f,P.Stamina),Dt,3.f);
     const float GazeScale=Strike || P.SkillTimer>0 || P.AirLeapTimer>0?.4f:1.f;
     if(!Ball.IsNearlyZero()){
-        // Track the ball with the eyes/neck first. Brief shoulder checks when receiving.
-        const float Scan=Carry && !Strike && P.SkillTimer<=0 ? 16.f*FMath::Sin(Clock*3.15f+P.Index)*FMath::SmoothStep(.5f,3.f,Speed):0.f;
+        // Use the decision that the player actually made. Physical contact,
+        // airborne actions and strike cues always get the eyes back on the ball.
+        const bool Checking=GlanceSide && !Keeper && !Strike && !Hit && !Air.Active && !Receipt.Marker &&
+            Cue.IsNone() && Recovery<=0 && P.BraceTime<=0 && P.AirLeapTimer<=0 && P.SkillTimer<=0 &&
+            P.WindTicks<=0 && P.StunTimer<=0 && P.SettleTime<=0 && (Carry || BallDist>1.35f);
+        const float Scan=!ReadingPlay && Carry && !Strike && P.SkillTimer<=0 ? 16.f*FMath::Sin(Clock*3.15f+P.Index)*FMath::SmoothStep(.5f,3.f,Speed):0.f;
         const float AimYaw=FMath::Clamp(float(LocalBall.Rotation().Yaw),-62.f,62.f);
         const float AimPitch=FMath::Clamp(float((LocalBall-FVector(0,0,150)).Rotation().Pitch),-32.f,22.f);
-        GazeYaw=FMath::FInterpConstantTo(GazeYaw,(AimYaw*.56f+Scan)*GazeScale,Dt,185.f);
-        GazePitch=FMath::FInterpConstantTo(GazePitch,AimPitch*GazeScale,Dt,132.f);
+        const float HeadYaw=Checking?float(GlanceSide)*57.f:(AimYaw*.56f+Scan)*GazeScale;
+        const float Rate=Checking?445.f:(ReadingPlay || FMath::Abs(GazeYaw)>36.f?365.f:185.f);
+        const float OldYaw=GazeYaw;
+        GazeYaw=FMath::FInterpConstantTo(OldYaw,HeadYaw,Dt,Rate);
+        GazePitch=FMath::FInterpConstantTo(GazePitch,Checking?-3.f:AimPitch*GazeScale,Dt,ReadingPlay?215.f:132.f);
+#if WITH_EDITOR
+        if(Checking && OldYaw*GlanceSide<36.f && GazeYaw*GlanceSide>=36.f){
+            static const bool LogGlance=FParse::Param(FCommandLine::Get(),TEXT("Tactics44"));
+            if(LogGlance)UE_LOG(LogTemp,Display,TEXT("YFContext glance=%d side=%d yaw=%.1f carry=%d range=%.2f"),
+                P.Index,GlanceSide,GazeYaw,int(Carry),BallDist);
+        }
+#endif
+    }
+    if(SharedContact && Contest.Look>.001f && !Strike && !Hit && !Air.Active){
+        const auto& Spot=Contest.Attention;
+        const FVector Focus=Body.InverseTransformPosition(FVector(Spot.X,Spot.Y,Spot.Z)*100.);
+        const float TargetYaw=FMath::Clamp(float(Focus.Rotation().Yaw),-72.f,72.f);
+        GazeYaw=FMath::FInterpConstantTo(GazeYaw,TargetYaw,Dt,365.f*Contest.Look);
+        GazePitch=FMath::FInterpConstantTo(GazePitch,ContactEvent.Part==PlayerContact::Role::Witness?-18.f:-4.f,Dt,205.f*Contest.Look);
     }
     if(Bank.Count()==0)return;
     auto Select=[&](FName Key,float T,bool Mirror=false,float Gain=1.f,bool Upper=false){
@@ -173,28 +265,158 @@ void FPlayerPresentation::Choose(const YSim::FSimPlayer& P,const FVector& Ball,c
         if(!Clip)return;
         MotionName=Key;
         Mirrored=Mirror;
+        // Route once per gesture. A moving target must never alternate between takes
+        // on successive evaluation frames. The semantic name drives the original IK.
+        if(Cue.IsNone() && !Upper && !Clip->Loop){
+            if(LastTake && Key==PreviousName && Mirror==PreviousMirror && T>=PreviousSample-4.f){
+                Clip=LastTake;
+                BakedLeft=HadLeftSource;
+            }else{
+                FName Source;
+                bool IsLeft=false;
+                const bool Long=Key==TEXT("ReceiveLong");
+                if(Long || Key==TEXT("InterceptGo")){
+                    const float Range=(Receipt.Primed || Receipt.Active)?Receipt.Relative.Len2D():BallDist;
+                    if(Range>.79f)Source=Long?TEXT("ReceiveLong_Reach"):TEXT("InterceptGo_Reach");
+                    else if(Range<.44f)Source=Long?TEXT("ReceiveLong_Close"):TEXT("InterceptGo_Close");
+                    else if(Brake>.15f || LocalRun.X<-.32 || FMath::Abs(Side)>54.f)
+                        Source=Long?TEXT("ReceiveLong_Check"):TEXT("InterceptGo_Check");
+                    else if(Mirror){Source=Long?TEXT("ReceiveLong_Left"):TEXT("InterceptGo_Left");IsLeft=true;}
+                }else if(Key==TEXT("Thigh") && (Receipt.Height>.84f || LocalBall.Z>84. || Speed>4.6f))
+                    Source=TEXT("Thigh_HighStep");
+                else if(Key==TEXT("Chain")){
+                    if(Brake>.2f || RecoveryLoad>.27f)Source=TEXT("Chain_Check");
+                    else if(BallDist<.47f)Source=TEXT("Chain_Close");
+                    else if(BallDist>.74f)Source=TEXT("Chain_Reach");
+                    else if(Mirror){Source=TEXT("Chain_Left");IsLeft=true;}
+                }else if(Key==TEXT("CutIn") && Mirror){
+                    Source=TEXT("CutIn_Left");IsLeft=true;
+                }else if(Key==TEXT("HeadLay")){
+                    Source=LocalRun.X<-.72?TEXT("HeadLay_Retreat"):Speed<.87f?TEXT("HeadLay_Stand"):
+                        LocalRun.X>3.4?TEXT("HeadLay_Drive"):TEXT("HeadLay_Short");
+                }else if(Key==TEXT("LowDive")){
+                    const float Step=float(LocalRun.Y)*(Mirror?-1.f:1.f);
+                    if(Step<-.48f)Source=TEXT("LowDive_ReversePush");
+                    else if(Step>.59f)Source=TEXT("LowDive_SideStep");
+                    else if(LocalBall.Z<31. && FMath::Abs(Side)>72.)Source=TEXT("LowDive_GroundReach");
+                    else if(Mirror){ Source=TEXT("LowDive_DiveLeft");IsLeft=true; }
+                }else if(Key==TEXT("Rebound")){
+                    Source=Mirror?TEXT("Rebound_RecoverLeft"):TEXT("Rebound_RecoverClamp");
+                    IsLeft=Mirror;
+                }else if(Key==TEXT("CheerSpin"))Source=TEXT("CheerSpin_Blend");
+                if(!Source.IsNone()){
+                    const FFootballClip* Candidate=Bank.Find(Source);
+                    if(Candidate && Candidate->Frames==Clip->Frames && Candidate->Contacts==Clip->Contacts){
+                        Clip=Candidate;
+                        BakedLeft=IsLeft;
+#if WITH_EDITOR
+                        UE_LOG(LogTemp,Verbose,TEXT("Body56 take=%s base=%s index=%d left=%d reflected=%d start=%.2f"),
+                            *Source.ToString(),*Key.ToString(),P.Index,Mirror,MirrorSample(),T);
+#endif
+                    }
+                }
+            }
+        }
         Frame=FMath::Clamp(T,0.f,float(Clip->Frames-1));
         UpperOnly=Upper;
         Weight=FMath::Clamp(Gain,0.f,1.f);
     };
-    if(Observed && (Phase==State::HalfTime || Phase==State::FullTime)){
+    if(Keeper && P.Distribution.Visible() && (!Observed || Phase==State::LivePlay))
+    {
+        const auto& Hand=P.Distribution;
+        const FName Delivery=Hand.Kind==YSim::EHandDelivery::Roll?TEXT("Underarm"):TEXT("KeeperThrow");
+        const float Load=FMath::SmoothStep(-float(Hand.Blend()),0.f,float(Hand.Frame));
+        const float Follow=1.f-FMath::SmoothStep(9.f,20.f,float(Hand.Frame-Hand.Marker()));
+        Select(Delivery,float(Hand.Frame),Left,Load*Follow);
+        if(Clip)
+        {
+            OnCue=true; Grounded=false; KeepYaw=true;
+            return;
+        }
+    }
+    const bool Closing=Observed && (Phase==State::HalfTime || Phase==State::FullTime);
+    const bool Reaction=Observed && Phase==State::SetPiece && TimeSinceWhistle>=0.f;
+    const bool FollowingThrough=YSim::AfterWhistle::InMotion(P) || Recovery>0.f ||
+        (!PreviousName.IsNone() && FPlayerStrikePlant::GroundFall(P.LastAccuracy.Style) &&
+         PreviousName==FName(UTF8_TO_TCHAR(YSim::StrikePose(P.LastAccuracy.Style).Name)) &&
+         LastTake && PreviousSample+Dt*60.f<LastTake->Frames);
+    if (Closing && !FollowingThrough)
+    {
         GazeYaw=FMath::FInterpTo(GazeYaw,0.f,Dt,4.f);
-        GazePitch=FMath::FInterpTo(GazePitch,0.f,Dt,4.f);
-        if (Speed>.3f) {
-            if (const auto* Walk=Bank.Find(TEXT("StrideWalk0")))
-                Select(TEXT("StrideWalk0"),Cycle*(Walk->Frames-1),Left);
-        } else if (Phase==State::FullTime && P.Index%3!=0) {
-            // Stagger the salute. Use the original 60 Hz upper body take over planted feet.
-            const float Sample=(PhaseAge-2.78f-.32f*((P.Index*5)%6))*60.f;
-            const FName Salute=P.Index%2?TEXT("CheerSweep"):TEXT("CheerHeart");
+        GazePitch=FMath::FInterpTo(GazePitch,P.WhistleRole==YSim::EWhistleRole::Salute?9.f:0.f,Dt,4.f);
+        if (Speed>.3f)
+        {
+            const FName Stride=Speed<1.8f?TEXT("StrideWalk0"):TEXT("StrideJog0");
+            if (const auto* Walk=Bank.Find(Stride)) Select(Stride,Cycle*(Walk->Frames-1),Left);
+        }
+        else if (Phase==State::FullTime && P.WhistleRole==YSim::EWhistleRole::Salute)
+        {
+            // Only acknowledge the stands once the walk and turn have settled.
+            const float Sample=(PhaseAge-YSim::AfterWhistle::WaveAt(P))*60.f;
+            const FName Salute=P.GoalsScored>0 || Keeper?TEXT("CheerHeart"):TEXT("CheerSweep");
             if (const auto* Take=Bank.Find(Salute); Take && Sample>=0 && Sample<Take->Frames)
                 Select(Salute,Sample,Left,1.f,true);
         }
         return;
     }
-    if(P.Relaxed>0 && Observed && Phase==State::SetPiece){
-        if (Speed>.35f) {
-            if (const auto* Walk=Bank.Find(TEXT("StrideWalk0"))) Select(TEXT("StrideWalk0"),Cycle*(Walk->Frames-1),Left);
+    if(SharedContact && ContactEvent.Stopped() && Phase==State::SetPiece && Contest.Full && Cue.IsNone()){
+        // Finish the same contact on both actors
+        // before allowing their normal set-piece walk to take over.
+        Select(Contest.Take,Contest.Frame,Contest.Mirror,Contest.Weight);
+        if(Clip){
+            OnCue=true; Grounded=false;KeepYaw=Contest.KeepYaw;
+            return;
+        }
+    }
+    if (P.Care.Outside())
+    {
+        GazeYaw=FMath::FInterpTo(GazeYaw,0.f,Dt,4.f);
+        GazePitch=FMath::FInterpTo(GazePitch,P.Care.TicksLeft>0?-14.f:1.f,Dt,4.f);
+        if (P.Care.TicksLeft>0)
+            Select(TEXT("Fatigue"),FMath::Fmod(PhaseAge*39.f+P.Index*11.f,118.f),Left,.63f,true);
+        return;
+    }
+    if (Reaction && P.Care.Checking() && !FollowingThrough && !OverlayContact && !Keeper)
+    {
+        GazePitch=FMath::FInterpTo(GazePitch,-15.f,Dt,5.f);
+        // Let the collision itself play before the player reacts. Do not
+        // cut a grounded player into a standing gesture between two falls.
+        const bool Down=PreviousName==FName(TEXT("PainRoll"));
+        const bool CanFall=TimeSinceWhistle<.32f && Cue.IsNone() &&
+            (!SharedContact || (Contest.Take.IsNone() && !ContactEvent.Stopped()));
+        if (Down || CanFall)
+        {
+            // PainRoll ends on one knee. Keep that support until the cut,
+            // with no standing pose between the fall and the blackout.
+            const float T=FMath::Max(0.f,TimeSinceWhistle-.04f)*60.f;
+            Select(TEXT("PainRoll"),T,Down?PreviousMirror:Left);
+            if (Clip) { Grounded=false; OnCue=true; KeepYaw=true; }
+        }
+        else Select(TEXT("Fatigue"),FMath::Min(114.f,TimeSinceWhistle*34.f),Left,.74f,true);
+        return;
+    }
+    if(Reaction && !FollowingThrough)
+    {
+        // Prefer the shared contact track when a paired impact is still playing.
+        if (!SharedContact || Contest.Look<.01f)
+        {
+            const auto Focus=Body.InverseTransformPosition(DecisionLook)-FVector(0,0,153);
+            const auto Aim=Focus.Rotation();
+            const float Look=1.f-FMath::SmoothStep(1.28f,2.38f,TimeSinceWhistle);
+            GazeYaw=FMath::FInterpConstantTo(GazeYaw,FMath::Clamp(float(Aim.Yaw),-56.f,56.f)*Look,Dt,220.f);
+            GazePitch=FMath::FInterpConstantTo(GazePitch,FMath::Clamp(float(Aim.Pitch),-19.f,11.f)*Look,Dt,140.f);
+        }
+        if (Speed>.35f)
+        {
+            const FName Stride=Speed<1.8f?TEXT("StrideWalk0"):TEXT("StrideJog0");
+            if(const auto* Walk=Bank.Find(Stride)) Select(Stride,Cycle*(Walk->Frames-1),Left);
+        }
+        else if (P.WhistleRole==YSim::EWhistleRole::Challenger && !P.bSentOff &&
+            !OverlayContact && !Keeper && TimeSinceWhistle>.57f)
+        {
+            const float Sample=(TimeSinceWhistle-.57f)*60.f;
+            if (const auto* Take=Bank.Find(TEXT("Protest")); Take && Sample<Take->Frames)
+                Select(TEXT("Protest"),Sample,Left,.62f,true);
         }
         return;
     }
@@ -208,7 +430,7 @@ void FPlayerPresentation::Choose(const YSim::FSimPlayer& P,const FVector& Ball,c
     // support and get-up portion unless a real touch or collision needs the body.
     if(!Keeper && !Strike && !Carry && P.SkillTimer<=0 && P.AirLeapTimer<=0 && P.BraceTime<=0 &&
        P.SettleTime<=0 && P.AnimState!=Action::SlideTackle && !PreviousName.IsNone() &&
-       (!Observed || Phase==State::LivePlay || Phase==State::GoalScored) &&
+       (!Observed || Phase==State::LivePlay || Phase==State::GoalScored || Closing || Reaction) &&
        FPlayerStrikePlant::GroundFall(P.LastAccuracy.Style)){
         const FName FinishKey(UTF8_TO_TCHAR(YSim::StrikePose(P.LastAccuracy.Style).Name));
         if(PreviousName==FinishKey){
@@ -273,7 +495,7 @@ void FPlayerPresentation::Choose(const YSim::FSimPlayer& P,const FVector& Ball,c
         }
         const FName Key=Penalty?TEXT("SpotPower"):Restart==RT::GoalKick?TEXT("GoalKick"):TEXT("FreeShort");
         if(const auto* C=Bank.Find(Key)){
-            const float Ahead=Penalty?13.f:Restart==RT::GoalKick?18.f:10.f;
+            const float Ahead=Penalty?float(YSim::RestartPose::StrikeTicks):Restart==RT::GoalKick?18.f:10.f;
             Select(Key,C->Marker()-Ahead-Remaining*60.f,Left);
         }
         return;
@@ -454,14 +676,28 @@ void FPlayerPresentation::Choose(const YSim::FSimPlayer& P,const FVector& Ball,c
         Select(TEXT("Basket"),FMath::Clamp(26.f+6.f*FMath::Cos(Clock*2.5f),21.f,32.f),false,.73f,true);
         return;
     }
-    if(P.BraceTime>0 && RecoveryLoad<.18f && !Keeper){
+    if(!OverlayContact && P.BraceTime>0 && RecoveryLoad<.18f && !Keeper){
         const FName Press=Carry?(Role==5?TEXT("PivotHold"):TEXT("Shield")):
             Speed>4?TEXT("Pursuit"):P.ImpactLoad>.57f?TEXT("Bump"):TEXT("Seal");
         Select(Press,35+ContactAge*60.f,P.ShoulderSide<0,.58f,true);
         return;
     }
     if(Section==7)return;
-    if(InWall && Speed<1.3f){
+    if(InWall && Speed<1.3f && SharedContact && Line.Active() && !Strike && !Carry && !Keeper){
+        using WallAction=PlayerContact::WallResponse::Action;
+        const FName Hold=Line.Base==WallAction::Jump?TEXT("WallJump"):
+            Line.Base==WallAction::Low?TEXT("WallCharge"):
+            Line.Base==WallAction::Protect?TEXT("WallDuck"):
+            Line.Base==WallAction::Scatter?TEXT("WallBreak"):TEXT("WallSet");
+        Select(Hold,Line.Frame,Line.Mirror);
+        if(Clip){
+            WallChosen=true;
+            Grounded=Line.Base!=WallAction::Jump;
+            OverlayContact=false;
+            return;
+        }
+    }
+    if(InWall && Speed<1.3f && !SharedContact){
         if(!WallReact)Select(TEXT("WallSet"),FMath::Min(40.f,PhaseAge*60.f));
         else Select(WallGesture,RestartTime*60.f,false);
         Grounded=!WallReact || WallGesture!=TEXT("WallJump");
@@ -494,12 +730,12 @@ void FPlayerPresentation::Choose(const YSim::FSimPlayer& P,const FVector& Ball,c
         if(Clip)return;
     }
     if(Observed && Keeper && Penalty && Defending && Phase==State::SetPiece && BallDist<14.f){
-        // Read the taker's actual preparation, with neither a chosen dive nor a moved root.
+        // Use the same stance, step direction and strike time as the referee.
         // Sideways travel plays a gather, a stationary keeper stays square until release.
-        const bool AnticipatingSideStep=FMath::Abs(LocalRun.Y)>.35f;
+        const bool AnticipatingSideStep=YSim::RestartPose::Shuffling(P);
         const float T=AnticipatingSideStep?30.f:31.f;
         Select(AnticipatingSideStep?TEXT("KeeperAnticipate"):TEXT("KeeperStay"),
-               FMath::Max(0.f,T-Remaining*23.f),AnticipatingSideStep && LocalRun.Y<0.f);
+               FMath::Max(0.f,T-Remaining*60.f),AnticipatingSideStep && YSim::RestartPose::MirrorKeeper(P));
         if(Clip)return;
     }
     if(Keeper && Speed<5.2f){
@@ -515,7 +751,8 @@ void FPlayerPresentation::Choose(const YSim::FSimPlayer& P,const FVector& Ball,c
             if(const auto* C=Bank.Find(K))
                 Select(K,(Speed<.36f?FMath::Frac(Clock*.84f+P.Index*.12f):Cycle)*(C->Frames-1),LocalRun.Y>0.f);
         }
-    }else if(Defending && !Carry && BallDist<12.f && Speed<4.6f && !InBox && Brake<.22f){
+    }else if(Defending && !Carry && BallDist<12.f && Speed<4.6f && !InBox && Brake<.22f &&
+             !(Contest.Interaction.RunningLane()>.08f && Speed>2.05f)){
         const float SideSpeed=FMath::Abs(LocalRun.Y);
         const FName K=Speed<.40f?(Role==2?TEXT("BackCover"):Role==4?TEXT("WideGuard"):TEXT("Guard")):
             LocalRun.X<-.9?TEXT("Retreat"):SideSpeed>2.1?TEXT("CrossStep"):SideSpeed>.74?TEXT("Shuffle"):TEXT("");

@@ -93,6 +93,7 @@ private:
 	TSharedRef<SWidget> BuildAuthModalOverlay();
 	void UpdateHubSlideTransforms();
 
+	bool bLastWasTour = false;
 	bool bLastWasLiveMatch = false;
 	bool bLastWasHalfTime = false;
 	bool bLastWasFullTime = false;

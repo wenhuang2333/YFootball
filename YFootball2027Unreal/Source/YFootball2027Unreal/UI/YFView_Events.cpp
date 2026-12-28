@@ -53,11 +53,11 @@ TSharedRef<SWidget> YFBuildEventsView(const FYFViewCtx& Ctx)
 			SNew(SYFNeoButton).Label(TEXT("赛季杯赛签表")).Active(St->EventsTab == 1).MinHeight(32.f)
 			.OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.State->EventsTab = 1; Ctx.Refresh(); return FReply::Handled(); }))
 		]
-		+ SHorizontalBox::Slot().FillWidth(1.f) [ SNew(SSpacer) ]
-		+ SHorizontalBox::Slot().AutoWidth()
-		[
-			SNew(SYFNeoButton).HasIcon(true).Icon(EYFIcon::Refresh).Label(TEXT("刷新活动")).Variant(EYFButtonVariant::Navy).MinHeight(32.f)
-			.OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.GI->RefreshServerEvents(); Ctx.Refresh(); return FReply::Handled(); }))
+		+ SHorizontalBox::Slot().FillWidth(1.f) [ SNew(STextBlock).Text(FText::FromString(GI->EventSyncStatus)).Justification(ETextJustify::Center).Font(FYFStyle::Font(11)).ColorAndOpacity(FYFStyle::Ink()) ]
+        + SHorizontalBox::Slot().AutoWidth()
+        [
+            SNew(SYFNeoButton).HasIcon(true).Icon(EYFIcon::Refresh).Label(TEXT("刷新活动")).Variant(EYFButtonVariant::Navy).MinHeight(32.f)
+			.OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.GI->RetryEventResults(); Ctx.GI->RefreshServerEvents(); Ctx.Refresh(); return FReply::Handled(); }))
 		];
 
 	TSharedRef<SWidget> Body = SNullWidget::NullWidget;

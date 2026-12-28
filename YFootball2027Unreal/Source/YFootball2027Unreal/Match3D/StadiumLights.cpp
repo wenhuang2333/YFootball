@@ -22,7 +22,7 @@ void AMatchdayAtmosphere::Opening(float Ratio)
 {
     SetAttendance(Ratio);
     Ceremony=4.f;
-    CelebrateGoal();
+    StartFountains(true);
 }
 
 void AMatchdayAtmosphere::SetNight(bool Enabled)
@@ -77,6 +77,7 @@ void AMatchdayAtmosphere::LightBanks()
 
 #if WITH_EDITOR
 #include "Match3D/BernabeuCapture.h"
+#include "Match3D/BoxReview.inl"
 void AMatchdayAtmosphere::Audit()
 {
     auto* PC=GetWorld()->GetFirstPlayerController();
@@ -108,6 +109,7 @@ void AMatchdayAtmosphere::Audit()
             if(FParse::Param(FCommandLine::Get(),TEXT("CaptureSkills33")) && Frame%825!=325 && Frame!=160 && Frame!=45 && W.Phase==YSim::EMatchPhase::LivePlay)
                 FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/FString::Printf(TEXT("LiveSkill%d"),Frame),false,false);
         }
+        if (FParse::Param(FCommandLine::Get(), TEXT("CaptureBox64"))) BoxReview::Observe(W, Frame);
         if(FParse::Param(FCommandLine::Get(),TEXT("CaptureActions34")))
             ReviewLiveAthletes(*Manager,PC,Frame,Stage);
         if (W.Phase==YSim::EMatchPhase::FullTime) {

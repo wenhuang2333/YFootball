@@ -9,6 +9,8 @@
 #include "PlayerCornerFoot.h"
 #include "PlayerGoalPair.h"
 #include "PlayerJostle.h"
+#include "PlayerContactStage.h"
+#include "PlayerContactWall.h"
 
 struct FPlayerPresentation
 {
@@ -22,12 +24,15 @@ struct FPlayerPresentation
     float LastSpeed=0,LastFacing=0,LaunchAge=10, PivotAge=10;
     float KeeperRead=0,LastBallZ=0,IncomingHeight=0,IncomingVZ=0;
     float Flinch=0;
-    bool WallReact=false;
+    PlayerContact::WallResponse Line;
+    bool WallReact=false,WallChosen=false;
     FName GoalGesture,WallGesture;
     float GoalDelay=0;
     FVector IncomingVelocity=FVector::ZeroVector;
     float RunIn=0;
     FVector BallVelocity=FVector::ZeroVector;
+    FVector DecisionLook=FVector::ZeroVector;
+    float TimeSinceWhistle=-1.f;
     YSim::EMatchPhase Phase=YSim::EMatchPhase::LivePlay;
     YSim::ESetPieceType Restart=YSim::ESetPieceType::None;
 
@@ -40,6 +45,8 @@ struct FPlayerPresentation
     FPlayerCornerFoot Corner;
     FPlayerGoalPair GoalPair;
     FPlayerJostle Jostle;
+    FPlayerContactTrack Contest;
+    bool SharedContact=false,OverlayContact=false;
     bool Rising=false;
     float SupportFlex=0.f;
     // Prior evaluated boot position in world cm. Invalid across a teleport,
@@ -47,7 +54,7 @@ struct FPlayerPresentation
     bool HasSwing=false;
     FVector LastToe[2]{};
 
-    void Observe(const YSim::FSimMatchWorld& World,int32 Player,float Dt,const FVector& Display);
+    void Observe(const YSim::FSimMatchWorld& World,int32 Player,float Dt,const FVector& Display,const FPlayerContactTrack* Contacts=nullptr);
 
     // Cue, Mirror and Rate are optical only, e.g. a cutscene or a referee signal.
     FName Cue;
@@ -55,6 +62,9 @@ struct FPlayerPresentation
     bool CueMirror=false;
     FName PreviousName;
     bool PreviousMirror=false;
+    // World-space ball tracking and shoulder checks share the same smoothed gaze.
+    int GlanceSide=0;
+    bool ReadingPlay=false;
     float GazeYaw=0, GazePitch=0, Pivot=0, Clock=0, Turn=0, Fatigue=0;
     float TouchAge=0, SupportAge=0, StrikeAge=10, DiveAge=10;
     float RestartTime=10;
@@ -68,6 +78,9 @@ struct FPlayerPresentation
     float Frame=0,Weight=1;
     bool Mirrored=false,UpperOnly=false,KeepYaw=false,Grounded=true;
     const FFootballClip* Clip=nullptr;
+    // Mirrored is the requested anatomical side. Some authored takes are already left-sided.
+    bool BakedLeft=false;
+    bool MirrorSample() const { return Mirrored!=BakedLeft; }
 
     void StartCue(FName Name, bool Mirror, float Rate, float Start);
     void Choose(const YSim::FSimPlayer& P,const FVector& Ball,const FTransform& Body,

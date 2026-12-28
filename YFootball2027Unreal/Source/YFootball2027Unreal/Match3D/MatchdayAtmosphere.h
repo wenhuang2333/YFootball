@@ -36,11 +36,16 @@ public:
     float SurfaceWater() const {return Puddle;}
     float SurfaceSnow() const {return Pack;}
     UPROPERTY(EditAnywhere, Category="Squad") TArray<TObjectPtr<class USkeletalMesh>> PlayerModels;
+    // Role first, then tier. Club plates are resolved only for playing teams.
+    UPROPERTY(EditAnywhere, Category="Squad") TArray<TObjectPtr<class USkeletalMesh>> MatchGarments;
     UPROPERTY(EditAnywhere, Category="Squad") TArray<TObjectPtr<class UAnimSequence>> MotionLibrary;
     // Soft references keep the full squad selectable without loading every portrait at kick-off.
     UPROPERTY(EditAnywhere, Category="Squad") TArray<TSoftObjectPtr<USkeletalMesh>> StarPortraits;
     void Opening(float Ratio);
 private:
+    friend class AManchesterLife;
+    uint32 WeatherRevision=0;
+    void StartFountains(bool bOpening);
     UPROPERTY(Transient) TArray<TObjectPtr<UMaterialInstanceDynamic>> Fans;
     UPROPERTY(Transient) TArray<TObjectPtr<class USpotLightComponent>> Banks;
     UPROPERTY(Transient) TArray<TObjectPtr<UMaterialInstanceDynamic>> Lamps;
@@ -66,6 +71,7 @@ private:
     bool bExteriorView=false;
     void UpdateFall();
     float Puddle=0, Pack=0, WeatherClock=0;
+    float AppliedWet=-1.f, AppliedSnow=-1.f, AppliedWind=-1.f;
     void Accumulate(float Seconds);
     float FillPower=1.55f;
     UPROPERTY(Transient) TObjectPtr<UExponentialHeightFogComponent> Mist;

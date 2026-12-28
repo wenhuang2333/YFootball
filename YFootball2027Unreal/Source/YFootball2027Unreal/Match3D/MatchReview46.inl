@@ -7,6 +7,17 @@
 #include "MeshDescription.h"
 #include "StaticMeshAttributes.h"
 #include "Match3D/BernabeuCapture.h"
+#include "Match3D/RefereeReview.inl"
+#include "Match3D/MatchReuse60.inl"
+
+void AFootballMatchManager::RestorePacing60()
+{
+    if (PacingOriginal60<0) return;
+    if (auto* Var=IConsoleManager::Get().FindConsoleVariable(TEXT("r.OneFrameThreadLag")))
+        Var->SetWithCurrentPriority(PacingOriginal60);
+    PacingOriginal60=-1;
+    PacingWindow60=-1;
+}
 
 // Editor-only, offline, read-only game audit. No changes to a save or map.
 void AFootballMatchManager::ReviewMatch46()
@@ -16,7 +27,9 @@ void AFootballMatchManager::ReviewMatch46()
     const auto Stage=W.RestartStage;
     const int Frame=++Match46Frame;
     const bool Pilot=FParse::Param(FCommandLine::Get(),TEXT("Views46"));
+    static const bool TimingOnly=FParse::Param(FCommandLine::Get(),TEXT("NoMatchScreens59"));
     auto Shot=[&](FString Name) {
+        if (TimingOnly && !Pilot) return;
         UE_LOG(LogTemp,Display,TEXT("View46 %s frame=%d half=%d time=%.3f added=%d mode=%d cut=%d stage=%d opacity=%.2f eye=%s aim=%s fov=%.2f"),
             *Name, Frame,W.Half,W.MatchMinutes,W.AddedSeconds(),LastCamera,W.RestartSerial,int(Stage),GetSubFadeAlpha(),
             *SmoothCamLoc.ToCompactString(),*SmoothCamLook.ToCompactString(),MainCameraActor->GetCameraComponent()->FieldOfView);
@@ -57,6 +70,12 @@ void AFootballMatchManager::ReviewMatch46()
         UE_LOG(LogTemp,Display,TEXT("Time46 frame=%d phase=%d half=%d time=%.4f added=%d ticks=%d lost=%d board=%d target=%d cut=%d wall=%.3f"),
             Frame,int(W.Phase),W.Half,W.MatchMinutes,W.AddedSeconds(),W.Clock().Ticks,W.Clock().Lost,W.Clock().Announced,
             W.Clock().Target,W.RestartSerial,FPlatformTime::Seconds()-Match46Start);
+    if (Pilot && FParse::Param(FCommandLine::Get(),TEXT("Officials54")))
+    {
+        if (WalkOn>0) { Match46Frame=1; return; }
+        ReviewOfficials(Frame);
+        return;
+    }
     if (Pilot)
     {
         if (WalkOn>0)
@@ -161,12 +180,64 @@ void AFootballMatchManager::ReviewMatch46()
         }
         return;
     }
+    // In an explicitly requested, screenshot-free standalone trial only.
+    // Balance both order and time trend. Never use frame count to time a
+    // window, as a slow configuration would then receive more exposure.
+    static const bool Trial=TimingOnly && FParse::Param(FCommandLine::Get(),TEXT("MatchPacing60"));
+    if (Trial && W.Phase!=EMatchPhase::FullTime)
+    {
+        const double Seconds=FPlatformTime::Seconds()-Match46Start;
+        const int Window=Seconds<6.?-1:int((Seconds-6.)/16.);
+        if (PacingWindow60!=Window)
+        {
+            static constexpr int Order[]={0,1,1,0,1,0,0,1};
+            auto* Lag=IConsoleManager::Get().FindConsoleVariable(TEXT("r.OneFrameThreadLag"));
+            auto* Sync=IConsoleManager::Get().FindConsoleVariable(TEXT("r.GTSyncType"));
+            if (Lag && Window>=0)
+            {
+                if (PacingOriginal60<0) PacingOriginal60=Lag->GetInt();
+                const int Requested=Order[Window%8];
+                if (Lag->GetInt()!=Requested) Lag->SetWithCurrentPriority(Requested);
+                UE_LOG(LogTemp,Display,TEXT("Pacing60 frame=%d window=%d requested=%d actual=%d sync=%d previous=%d wall=%.3f"),
+                    Frame,Window,Requested,Lag->GetInt(),Sync?Sync->GetInt():-1,PacingOriginal60,Seconds);
+                PacingWindow60=Window;
+            }
+        }
+    }
+    else if (PacingOriginal60>=0)
+    {
+        UE_LOG(LogTemp,Display,TEXT("PacingEnd60 frame=%d wall=%.3f"),Frame,FPlatformTime::Seconds()-Match46Start);
+        RestorePacing60();
+    }
     UE_LOG(LogTemp,Display,TEXT("Sample46 %d %.3f"),Frame,FApp::GetDeltaTime()*1000.);
+#if CSV_PROFILER
+    // Correlate actual match IDs with the engine's frame and thread timers.
+    // The engine log counter wraps, and the number of frames varies by game.
+    if (FParse::Param(FCommandLine::Get(),TEXT("MatchProfile60")))
+    {
+        CSV_CUSTOM_STAT_GLOBAL(YFMatchFrame,Frame,ECsvCustomStatOp::Set);
+        CSV_CUSTOM_STAT_GLOBAL(YFMatchPhase,int32(W.Phase),ECsvCustomStatOp::Set);
+        CSV_CUSTOM_STAT_GLOBAL(YFPacingWindow,PacingWindow60,ECsvCustomStatOp::Set);
+        CSV_CUSTOM_STAT_GLOBAL(YFReview,int32(ReviewGraphic()!=nullptr),ECsvCustomStatOp::Set);
+        if (W.Phase==EMatchPhase::FullTime && FCsvProfiler::IsCapturing())
+        {
+            static bool Ending=false;
+            if (!Ending && PeriodPresentation.Age>1.)
+            {
+                Ending=true;
+                FCsvProfiler::Get()->EndCapture();
+                UE_LOG(LogTemp,Display,TEXT("Profile60 stop=%d"),Frame);
+            }
+        }
+    }
+#endif
     const auto& Clock=W.Clock();
     if (Frame==245)
     {
+        UE_LOG(LogTemp,Display,TEXT("Timing59 screenshots=%d seed=%u"),int(!TimingOnly),unsigned(W.Config.RandomSeed));
         const TCHAR* Vars[]={TEXT("r.ScreenPercentage"),TEXT("t.MaxFPS"),
-            TEXT("r.Lumen.HardwareRayTracing"),TEXT("r.Shadow.Virtual.Enable")};
+            TEXT("r.Lumen.HardwareRayTracing"),TEXT("r.Shadow.Virtual.Enable"),
+            TEXT("r.OneFrameThreadLag"),TEXT("r.GTSyncType")};
         for (const TCHAR* Name:Vars)
             if (auto* Var=IConsoleManager::Get().FindConsoleVariable(Name))
                 UE_LOG(LogTemp,Display,TEXT("Live46 %s=%s"),Name,*Var->GetString());
@@ -199,6 +270,25 @@ void AFootballMatchManager::ReviewMatch46()
         Shot(FString::Printf(TEXT("added%d"),W.Half));
     }
     if (Frame==245) Shot(TEXT("play"));
+    // A bounded sample from unscripted play, independent of the fixed-step
+    // director. Read the existing replay only. Never inject a foul or a goal.
+    if (FParse::Param(FCommandLine::Get(),TEXT("Report54")) && Frame!=245)
+    {
+        if (const auto* Review=ReviewGraphic(); Review && Review->Fade<.005f)
+        {
+            static uint8 Seen=0;
+            const bool IsFoul=Review->Kind==EFieldReview::Foul;
+            const bool IsGoal=Review->Kind==EFieldReview::Goal || Review->Cancelled;
+            const int32 Kind=Review->DrawLines?(Review->Onside?3:2):IsFoul?0:IsGoal?1:-1;
+            if (Kind>=0 && !(Seen&(1<<Kind)) && Broadcast &&
+                (Review->DrawLines || double(Broadcast->First)+(Broadcast->Age-.16)*60.*Broadcast->Speed>=double(Broadcast->Key)-6.))
+            {
+                Seen|=1<<Kind;
+                static const TCHAR* Names[]={TEXT("liveFoul"),TEXT("liveGoal"),TEXT("liveOffside"),TEXT("liveOnside")};
+                Shot(Names[Kind]);
+            }
+        }
+    }
     if (Stage==ERestartStage::Ready && LastSerial!=W.RestartSerial && W.SetPieceType!=ESetPieceType::KickOff)
     {
         LastSerial=W.RestartSerial;
@@ -210,6 +300,13 @@ void AFootballMatchManager::ReviewMatch46()
         if (++AfterEnd==8) Shot(TEXT("fulltime"));
         if (AfterEnd==28)
         {
+            for (int32 I=0;I<W.Half;++I)
+            {
+                const auto& P=W.Periods[I];
+                UE_LOG(LogTemp,Display,TEXT("Period60 period=%d ticks=%d board=%d target=%d lost=%d reason=%s kick=%d dir=%d"),
+                    I+1,P.Ticks,P.Announced,P.Target,P.Lost,UTF8_TO_TCHAR(W.WhistleReasonName(P.Whistle)),
+                    W.PeriodKicker(I),W.PeriodDirection(I));
+            }
             UE_LOG(LogTemp,Display,TEXT("End46 frame=%d time=%.3f seconds=%.2f ticks=%d,%d lost=%d,%d score=%d-%d"),
                 Frame,W.MatchMinutes,FPlatformTime::Seconds()-Match46Start,W.Periods[0].Ticks,W.Periods[1].Ticks,
                 W.Periods[0].Lost,W.Periods[1].Lost,W.HomeGoals,W.AwayGoals);

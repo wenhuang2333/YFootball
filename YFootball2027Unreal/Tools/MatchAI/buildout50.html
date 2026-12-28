@@ -1,0 +1,66 @@
+<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>后场受压出球 · 同起点复盘</title>
+<style>
+*{box-sizing:border-box}body{margin:0;background:#f3f5f1;color:#152f32;font:15px/1.65 system-ui;font-variant-numeric:tabular-nums}
+main{width:min(1120px,94vw);margin:auto;padding:28px 0 52px}header{padding:24px clamp(16px,4vw,44px);background:#103e3d;color:white;border-radius:16px;border-bottom:6px solid #deb568}
+h1{letter-spacing:.03em;font-size:clamp(24px,4vw,34px);margin:6px 0}header small{color:#bbe0ca}p{margin:8px 0;color:#496164}header p{color:#e2efeb}
+nav,section{display:flex;gap:10px;align-items:center;flex-wrap:wrap}nav{margin:24px 0 12px}select,button{font:inherit;padding:8px 12px;border:1px solid #bdccc8;border-radius:8px;background:white;color:inherit;max-width:100%;cursor:pointer}
+button:hover{background:#d8ebe3}section>div{flex:1;background:white;border-radius:10px;padding:12px 18px;min-width:145px}strong{display:block;font-size:24px}small{color:#536c6a}b{color:#08735f}
+table{width:100%;border-collapse:collapse;background:white}td,th{text-align:left;padding:11px 16px;border-bottom:1px solid #e3eae7}th{background:#e2ebe5}td:first-child{width:24%;color:#46615f}td+td{width:38%}
+article{border-radius:12px;overflow:hidden;margin-top:10px}h2{font-size:19px;margin:20px 0 4px}.loss{color:#a03823;font-weight:600}#total{margin-left:auto}
+@media(max-width:550px){td,th{padding:9px 6px;font-size:13px}section>div{padding:8px 12px;min-width:123px}#total{margin-left:0}nav{gap:6px}select,button{padding:7px;max-width:100%}}
+</style>
+<main><header><small>YFootball2027　/　SIMCORE　/　03.2</small><h1>解围与第三人接续</h1><p>从同一受压起点或实际解围决策前出发，观察接下来的四秒。每次只比较同一个回合，比赛在死球时停止追踪。</p></header>
+<nav><select id="group" aria-label="比赛组"><option>108 场主样本</option><option>24 场主客互换</option><option>主组 · 原解围决策</option><option>交换 · 原解围决策</option><option>主组 · 上轮新增解围</option><option>交换 · 上轮新增解围</option></select><select id="style" aria-label="战术风格"><option>所有战术</option><option>控球</option><option>长传</option><option>快速反击</option><option>边路</option></select>
+<select id="level" aria-label="起点球员能力"><option>全部能力</option><option>低于 62</option><option>62 至不足 67</option><option>67 及以上</option></select>
+<small id="size"></small></nav>
+<section id="metrics"></section>
+<nav><select id="filter" aria-label="筛选回合"><option>全部回合</option><option>避免近门失稳</option><option>新增近门失稳</option><option>避免对手射门</option><option>新增对手射门</option><option>新增第三人配合</option><option>失去第三人配合</option><option>减少中路空缺</option><option>新增中路空缺</option><option>减少中路回传</option><option>新增解围</option><option>放弃原有向前推进</option><option>减少解围</option><option>新增向前推进</option></select>
+<select id="round" aria-label="比赛与模拟步"></select><button id="prev">上一例</button><button id="next">下一例</button><small id="total"></small></nav>
+<h2 id="heading"></h2><article id="comparison"></article>
+<p>数字为场上数组下标，0–10 属于主队，11–21 属于客队。交换场用原种子加一作记录键。能力均值取起点持球人的短传、视野和控球。时间从各组起点起算，90 步内没有观察到本方出脚时仍追踪丢球与射门。位移向对方球门为正。</p>
+<p>接应点指距离 4–18 米、周围 2 米无对手且直线通道畅通的外场队友。中路回传指后退超过 1.5 米、落点横向距中线轴不足 15 米。近门失稳指对手在己方球门中心 23 米内先控稳。中路空缺指丢球半秒后对手仍掌握球权，球后中路两侧各 8 米内没有本方外场球员保护。各回合的观察时间可能重叠。</p></main>
+<script>
+const all=/*CASES*/;
+const $=id=>document.getElementById(id), R=$('round');
+let rows=[];
+function flags(t,v){
+ const [r,a,k,rec,h,c,l,e,s,o,g,y,d,x]=v, own=h>=0&&Math.floor(h/11)==t;
+ return [r>=0&&g< -1.5&&Math.abs(y)<15, c>=0,e===1,s>=0,d>=0&&d<23&&!own,r>=0&&k===2,own&&x>=8];
+}
+function pick(){
+ const style=$('style').selectedIndex,level=$('level').selectedIndex;
+ const group=all.filter(x=>x[0]===$('group').selectedIndex && (!style || x[6]===style-1)
+     && (!level || level===(x[7]<62?1:x[7]<67?2:3)));
+ $('size').textContent='当前组 '+group.length+' 个起点 · 下方统计按回合计';
+ const count=(col,i)=>group.reduce((n,r)=>n+Number(flags(r[3],r[col])[i]),0);
+ $('metrics').innerHTML=['中路回传','第三人控稳','中路空缺','对手射门','近门失稳','直接解围','向前控稳 ≥ 8 米'].map((label,i)=>'<div><small>'+label+'</small><strong>'+count(4,i)+' → <b>'+count(5,i)+'</b></strong></div>').join('');
+ rows=group.filter(([h,key,tick,t,x,y])=>{
+ const a=flags(t,x),b=flags(t,y);
+ return [true,a[4]&&!b[4],!a[4]&&b[4],a[3]&&!b[3],!a[3]&&b[3],!a[1]&&b[1],a[1]&&!b[1],a[2]&&!b[2],!a[2]&&b[2],a[0]&&!b[0],!a[5]&&b[5],a[6]&&!b[6],a[5]&&!b[5],!a[6]&&b[6]][$('filter').selectedIndex]});
+ R.replaceChildren(...rows.map(([h,k,n],i)=>new Option(k+' · 第 '+n+' 步',i)));
+ $('prev').disabled=$('next').disabled=!rows.length; draw()
+}
+function describe(t,v){
+ const [r,a,k,rec,h,c,l,e,s,o,g,y,d,x]=v, f=flags(t,v);
+ const time=i=>(i/60).toFixed(2)+' 秒', risk=text=>'<span class="loss">'+text+'</span>';
+ return [r<0?'未观察到出脚':time(r)+' · '+['地面传球','高球','直接解围'][k],
+ r<0?'—':a+' → '+(rec<0?'无指定接球人':rec)+(f[0]?' · 中路回传':''),
+ r<0?'—':o+' 人',r<0?'—':g.toFixed(1)+' 米',
+ h<0?'未观察到':(Math.floor(h/11)==t?'<b>本方 '+h+'</b>':risk('对方 '+h))+' · 距本方球门 '+d.toFixed(1)+' 米',
+ h<0?'—':x.toFixed(1)+' 米',c<0?'未完成':'<b>'+a+' → '+h+' → '+c+'</b>',
+ l<0?'未观察到':risk(time(l)),e<0?'无可比时点':e===1?risk('中路空缺'):'中路有人保护',
+ s<0?'未观察到':risk(time(s))];
+}
+function draw(){
+ const i=R.selectedIndex;
+ $('total').textContent=(i+1)+' / '+rows.length;
+ if(i<0){$('heading').textContent='无匹配回合';$('comparison').innerHTML='';return}
+ const [h,k,n,t,x,y,style,skill]=rows[i];
+ $('heading').textContent='记录键 '+k+' · 第 '+n+' 步 · '+(t?'客队':'主队')+' · '+['控球','长传','快速反击','边路'][style]+' · 起点球员能力均值 '+skill;
+ const a=describe(t,x),b=describe(t,y);
+ $('comparison').innerHTML='<table><thead><tr><th>观测项目</th><th>改前</th><th>合并版</th></tr></thead><tbody>'+['实际出脚','计划路线','出脚时接应点','计划纵向推进','首次控稳','首次控稳位移','第三人配合','首次丢球','丢球后半秒','对手射门'].map((v,j)=>'<tr><td>'+v+'</td><td>'+a[j]+'</td><td>'+b[j]+'</td></tr>').join('')+'</tbody></table>';
+}
+$('style').onchange=$('level').onchange=$('group').onchange=$('filter').onchange=pick;R.onchange=draw;
+for (const [id,d] of [['prev',-1],['next',1]])$(id).onclick=()=>{R.selectedIndex=(R.selectedIndex+rows.length+d)%rows.length;draw()};pick()
+</script></html>

@@ -10,6 +10,9 @@ class UMatchPoseMesh : public USkeletalMeshComponent
     GENERATED_BODY()
 public:
     TFunction<void(TArray<FTransform>&)> Adjust;
+    // The loaded single-node pose is finalized synchronously. Publish body shape
+    // overrides computed from *this* solved pose, including on the first displayed frame.
+    void PublishBodyShapes() { ApplyAnimationCurvesToComponent(nullptr,&GetMorphTargetCurves()); }
     virtual void FinalizeBoneTransform() override
     {
         if (Adjust) Adjust(GetEditableComponentSpaceTransforms());

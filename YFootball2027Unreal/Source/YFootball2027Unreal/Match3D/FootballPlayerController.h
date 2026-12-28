@@ -14,9 +14,17 @@ class YFOOTBALL2027UNREAL_API AFootballPlayerController : public APlayerControll
 
 public:
 	AFootballPlayerController();
+    void SetManchesterTour(bool bTour);
 	virtual void BeginPlay() override;
 	virtual void EndPlay(const EEndPlayReason::Type EndPlayReason) override;
 	virtual void PlayerTick(float DeltaTime) override;
+    virtual void FlushPressedKeys() override;
+#if WITH_EDITOR
+    bool ReviewFocusChange60();
+#endif
+
+    // Temporary venue previews restore this layer when the camera returns.
+    TWeakPtr<SWidget> MainHudLayer() const { return ViewportWrapper; }
 
 private:
 	UPROPERTY()
@@ -27,6 +35,9 @@ private:
 
 	float LoftChargeSec = 0.f;
     float ShotChargeSec = 0.f;
+    bool bSampleControlsFirst = true;
+    bool bBlockShotUntilUp = false;
+    bool bBlockLoftUntilUp = false;
 	bool bWasShotDown = false;
 	bool bWasPassDown = false;
 	bool bWasThroughDown = false;

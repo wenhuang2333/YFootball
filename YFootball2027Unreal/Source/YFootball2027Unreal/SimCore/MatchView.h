@@ -1,6 +1,7 @@
 #pragma once
 
 #include "SimCore/SimMatchCore.h"
+#include "SimCore/OfficialSight.h"
 
 namespace YSim
 {
@@ -16,12 +17,12 @@ inline std::array<int,2> MatchNamePair(const FSimMatchWorld& W)
 {
     const int Holder=W.Ball.OwnerIdx;
     if (W.Phase!=EMatchPhase::LivePlay || Holder<0 || Holder>=22 ||
-        W.Players[Holder].bSentOff) return {-1,-1};
+        W.Players[Holder].Unavailable()) return {-1,-1};
     int Mark=-1;
     float Best=1.e9f;
     for (const auto& P:W.Players)
     {
-        if (P.bSentOff || P.Team==W.Players[Holder].Team) continue;
+        if (P.Unavailable() || P.Team==W.Players[Holder].Team) continue;
         const auto Delta=P.Pos-W.Ball.Pos;
         const float Dist=Vec3::Dot2D(Delta,Delta);
         if (Dist<Best) { Best=Dist; Mark=P.Index; }
@@ -29,7 +30,60 @@ inline std::array<int,2> MatchNamePair(const FSimMatchWorld& W)
     return {Holder,Mark};
 }
 
-inline FMatchView MatchView(const FSimMatchWorld& W,int Mode,float Aspect)
+// Reframe around a visible pass. Keep the stadium rail and height fixed.
+// Never pan ahead to a selected pass while a player can still cancel it.
+inline FMatchView FrameDelivery(FMatchView V,const FSimMatchWorld& W,float Aspect)
+{
+    const auto& B=W.Ball;
+    if (W.Phase!=EMatchPhase::LivePlay || B.OwnerIdx>=0 || B.LastTouchTeam<0 ||
+        B.LastTouchTeam>1 || B.LastTouchPlayerIdx<0 || B.Vel.Len2D()<5.f || Aspect<.5f) return V;
+    const auto& Lane=W.GetTacticalState().Team[B.LastTouchTeam];
+    if (Lane.Passer!=B.LastTouchPlayerIdx || Lane.Receiver<0 || Lane.Receiver>=22 ||
+        Lane.PassAge>Lane.Flight+.48f) return V;
+    const auto& Target=W.Players[Lane.Receiver];
+    const auto Travel=Lane.Destination-B.Pos;
+    const float Gap=Travel.Len2D();
+    const float ToBall=(Target.Pos-B.Pos).Len2D();
+    if (Gap<4.f || ToBall<4.f || Target.Unavailable() || Target.Team!=B.LastTouchTeam ||
+        Vec3::Dot2D(Travel.Norm2D(),B.Vel.Norm2D())<.58f ||
+        (Target.Pos-Lane.Destination).Len2D()>16.f) return V;
+    const auto Axis=V.Aim-V.Eye;
+    const float D=Axis.Len();
+    const Vec3 F=Axis*(1.f/D), Right=Vec3(-F.Y,F.X,0).Norm2D(), Up=Vec3::Cross(F,Right);
+    const Vec3 Runner=Target.Pos+Vec3(0,0,1.05f)-V.Eye;
+    const auto Ball=B.Pos-V.Eye;
+    const float R=Goal::Dot(F,Runner), Z=Goal::Dot(F,Ball);
+    if (R<3.f || Z<3.f) return V;
+    const float Lens=std::tan(V.Fov*.00872664626f);
+    const float Weight=std::clamp((std::min(Gap,ToBall)-4.f)/11.f,0.f,1.f);
+    auto Nudge=[&](Vec3 Direction,float Extent,float Limit)
+    {
+        // Split spare screen space. The runner is optional, the ball
+        // stays within the inner frame even before the lens widens.
+        const float A=Goal::Dot(Direction,Runner)/R;
+        const float P=Goal::Dot(Direction,Ball)/Z;
+        const float Sign=A>=0.f?1.f:-1.f;
+        const float Budget=std::max(0.f,.57f*Extent+Sign*P);
+        return Sign*Weight*std::min({Limit,Budget,.58f*std::max(0.f,std::fabs(A)-.64f*Extent)});
+    };
+    const float Pan=Nudge(Right,Lens,.122f), Tilt=Nudge(Up,Lens/Aspect,.075f);
+    if (std::fabs(Pan)+std::fabs(Tilt)<.0001f) return V;
+    const auto Ray=F+Right*Pan+Up*Tilt;
+    const auto Heading=Ray*(1.f/Ray.Len());
+    const auto Side=Vec3(-Heading.Y,Heading.X,0).Norm2D();
+    const auto Rise=Vec3::Cross(Heading,Side);
+    auto Width=[&](Vec3 A) {
+        return std::max(std::fabs(Goal::Dot(A,Side)),Aspect*std::fabs(Goal::Dot(A,Rise)))/
+               std::max(.1f,Goal::Dot(A,Heading));
+    };
+    const float Wanted=std::max(Width(Runner)/.87f,Width(Ball)/.73f);
+    const float Extra=std::min(4.5f,std::max(0.f,114.59156f*std::atan(Wanted)-V.Fov));
+    V.Fov+=Weight*Extra;
+    V.Aim=V.Eye+Heading*D;
+    return V;
+}
+
+inline FMatchView MatchView(const FSimMatchWorld& W,int Mode,float Aspect,bool TrackDelivery=true)
 {
     // The host's closest fascia starts at |y|=38.075 m and |x|=56.85 m.
     // Keep every live camera, including its interpolation, on the pitch side.
@@ -47,6 +101,26 @@ inline FMatchView MatchView(const FSimMatchWorld& W,int Mode,float Aspect)
         // Frame both the start of the full run-up and the crossbar, even in ultrawide.
         const float Fov=114.59156f*std::atan(std::max(.456f,.2565f*Aspect));
         return {{D*29.5f,3.15f*D,3.6f},{D*45.7f,0,.25f},Fov};
+    }
+    // The opening view uses 27 internally. All four eye positions are
+    // independent of a player slot and remain inside the stadium envelope.
+    if (Mode>=28 && Mode<=31)
+    {
+        const auto& O=W.Ref.Crew[Mode-28];
+        const Vec3 Head=O.Pos+Vec3(0,0,Sight::EyeHeight(Mode-28));
+        if (O.Observing)
+        {
+            const auto Axis=Sight::Facing(O);
+            const auto Eye=Inside(Head+Axis.Norm2D()*.14f);
+            return {Eye,Eye+Axis*9.f,Mode==28?91.f:84.f};
+        }
+        Vec3 To=B-Head;
+        if (W.Reacting() && O.Target.Len2D()>.1f) To=O.Target-Head;
+        const float Range=To.Len2D();
+        const Vec3 Forward=Range>.45f?To.Norm2D():Vec3(std::cos(O.Yaw),std::sin(O.Yaw),0);
+        Vec3 Eye=Inside(Head+Forward*.14f);
+        const float Slope=std::clamp((To.Z+.58f)/std::max(Range,2.f),-.52f,.13f);
+        return {Eye,Eye+Forward*9.f+Vec3(0,0,9.f*Slope),Mode==28?91.f:84.f};
     }
     if (Mode>=5 && Mode<27)
     {
@@ -127,9 +201,10 @@ inline FMatchView MatchView(const FSimMatchWorld& W,int Mode,float Aspect)
         const float Range=(B.X-EyeX)*DX+(By-EyeY)*DY;
         const float BallAngle=std::atan2(Z-B.Z,Range);
         const float AimDown=std::min(Angle,BallAngle+std::atan(.38f*Zoom/Aspect));
-        return {{EyeX,EyeY,Z},
+        const FMatchView Live{{EyeX,EyeY,Z},
                 {EyeX+18.f*DX,EyeY+18.f*DY,Z-18.f*std::tan(AimDown)},
                 114.59156f*std::atan(Zoom)};
+        return TrackDelivery ? FrameDelivery(Live,W,Aspect) : Live;
     }
     // The opening sweep uses the previous high view as its landing point.
     // Fixed overview still includes both goals and the four corner flags.

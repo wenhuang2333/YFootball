@@ -43,6 +43,12 @@ private:
     void Particles(float Dt);
     void Detail(bool Force);
     TArray<FColor> Field;
+    // Half-open row spans include every cell whose green or blue channel
+    // has yet to recover. Permanent red-channel wear is never discarded.
+    TArray<FIntPoint> RecoverRows;
+    FIntRect ChangedField{0,0,0,0};
+    uint64 UploadedBytes=0;
+    int32 UploadCount=0;
     FVector2D Last[23]{};
     double ToStep[22]{};
     bool Left[22]{};

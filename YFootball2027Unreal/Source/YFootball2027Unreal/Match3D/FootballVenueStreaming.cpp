@@ -1,4 +1,5 @@
 #include "Match3D/FootballMatchManager.h"
+#include "Match3D/VenueTour.h"
 #include "Data/FootballVenues.h"
 #include "Data/YFootballGameInstance.h"
 #include "Match3D/FootballPitchActor.h"
@@ -19,7 +20,7 @@
 void AFootballMatchManager::SetOriginalGroundVisible(bool bVisible)
 {
     // The shared goals follow the shared pitch, including the moving strands.
-    const bool bCampus = CurrentMode == EAppViewMode::YouthAcademy3D;
+    const bool bCampus = (Tour && Tour->Place().Campus()) || CurrentMode == EAppViewMode::YouthAcademy3D;
     for(TActorIterator<AFootballGoal> It(GetWorld()); It; ++It)
         if(It->GetLevel()==GetWorld()->PersistentLevel) It->SetActorHiddenInGame(!bVisible && bCampus);
 	if (bVisible)
@@ -85,10 +86,10 @@ FString AFootballMatchManager::SelectGround(bool bFixture)
 // Keep the active match and Slate alive. Only one geometry sublevel may be visible.
 bool AFootballMatchManager::UpdateVenue()
 {
-	const bool Academy = CurrentMode == EAppViewMode::YouthAcademy3D;
+	const bool Academy = Tour ? Tour->Place().Campus() : CurrentMode == EAppViewMode::YouthAcademy3D;
 	const FString Id = CurrentMode == EAppViewMode::Live3DMatch && !bTrainingSandbox ? FixtureVenue : SelectGround(false);
 	const auto& Venue = YFVenues::Get(Id);
-	const FString& Path = Academy ? Venue.Academy : Venue.Stadium;
+	const FString Path = Tour ? FString(Tour->Place().Map) : Academy ? Venue.Academy : Venue.Stadium;
 	if (RequestedGround != Path)
 	{
 		if (VenueLevel)
@@ -99,10 +100,11 @@ bool AFootballMatchManager::UpdateVenue()
 			VenueLevel = nullptr;
 		}
 		RequestedGround = Path;
+        PresentedGround = TEXT("<loading>");
 		if (!Path.IsEmpty() && FPackageName::DoesPackageExist(Path))
 		{
 			bool Success = false;
-			VenueLevel = ULevelStreamingDynamic::LoadLevelInstance(this,Path,Academy ? Venue.AcademyOffset : FVector::ZeroVector,
+			VenueLevel = ULevelStreamingDynamic::LoadLevelInstance(this,Path,Academy ? (Tour ? AcademyWorldOffset : Venue.AcademyOffset) : FVector::ZeroVector,
 				FRotator::ZeroRotator,Success);
 			if (!Success) VenueLevel = nullptr;
 		}

@@ -90,7 +90,8 @@ namespace YFMatchPlan
     }
 
     static FCoachInfo BuildVisitors(UYFootballGameInstance& GI, const FFootballClubInfo& Club,
-                                    TArray<FFootballPlayerCard>& XI, TArray<FSquadSlotConfig>& Slots)
+                                    TArray<FFootballPlayerCard>& XI, TArray<FSquadSlotConfig>& Slots,
+                                    TArray<FFootballPlayerCard>& Bench)
     {
         TArray<FFootballPlayerCard> Pool;
         if (!Club.TeamIdStr.IsEmpty()) Pool = GI.GetTrainingClubRosterByTeamId(Club.TeamIdStr);
@@ -133,6 +134,12 @@ namespace YFMatchPlan
             Merit[1] += A.Heading + A.LongPass + A.FootPower + A.Strength;
             Merit[2] += A.Speed + A.Burst + A.Positioning + A.ThroughPass;
             Merit[3] += A.Crossing + A.Dribbling + A.Agility + A.Speed;
+        }
+        for (const auto& Candidate : Pool)
+        {
+            if (Candidate.Zone == EFootballZone::GK || !Candidate.Id ||
+                XI.ContainsByPredicate([&](const auto& Starter) { return Starter.Id == Candidate.Id; })) continue;
+            Bench.Add(Candidate);
         }
         // Compare relative strengths, centered on the local roster's outfield
         // attribute means. The club records have no manager or formation field.

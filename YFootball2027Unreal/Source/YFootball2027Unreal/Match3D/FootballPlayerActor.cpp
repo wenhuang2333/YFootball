@@ -1,9 +1,17 @@
 #include "Match3D/FootballPlayerActor.h"
+#include "Match3D/KitPrint.h"
+#include "Engine/Texture2D.h"
+#include "PlayerGreeting.h"
+#include "PlayerContactGround.h"
+#include "PlayerContactExpression.h"
 #include "Components/StaticMeshComponent.h"
 #include "MatchPoseMesh.h"
+#include "MatchBodySet.h"
 #include "PlayerStrikeBalance.h"
 #include "Misc/PackageName.h"
 #include "Engine/SkeletalMesh.h"
+#include "Engine/AssetManager.h"
+#include "Engine/StreamableManager.h"
 #include "Animation/AnimSequence.h"
 #include "Animation/Skeleton.h"
 #include "Camera/PlayerCameraManager.h"
@@ -156,12 +164,34 @@ void AFootballPlayerActor::ConfigureAppearance(int32 InTeam, bool bIsGK, float H
 	const float ScaleZ = FMath::Clamp(HeightM, 1.50f, 2.20f) / 1.80f;
 	const float ScaleXY = FMath::Clamp(FMath::Sqrt(WeightKg / 75.f) / FMath::Sqrt(ScaleZ), 0.88f, 1.16f);
 	BodyPivot->SetRelativeScale3D(FVector(ScaleXY, ScaleXY, ScaleZ));
+    BodyHeightM=ScaleZ*1.80f;
+    BodyMassKg=FMath::Clamp(WeightKg,40.f,145.f);
+    BodyFit=FPlayerProportions::Make(BodyHeightM,BodyMassKg,bIsGK);
     PrepareRig(bIsGK,KitCol,FVector(ScaleXY,ScaleXY,ScaleZ));
 }
 
 void AFootballPlayerActor::SyncFromSim(const YSim::FSimPlayer& SimP, bool bIsHumanControlled, bool bHasBall, float Dt)
 {
     AirVisible=false;
+    if(Performance.SharedContact && Performance.Contest.Draw && Variants.Num()==4 &&
+        Performance.Phase==YSim::EMatchPhase::SetPiece && Performance.Cue.IsNone()){
+        const auto& Track=Performance.Contest;
+        auto Display=SimP;
+        Display.Pos=Track.Position;Display.Vel=Track.Velocity;
+        if(Track.Interaction.Event.Involved()){
+            Display.StrikeType=Display.WindTicks=0;
+            Display.BraceTime=Display.SkillTimer=Display.AirLeapTimer=Display.SettleTime=0.f;
+            Display.Relaxed=Track.Full?0.f:SimP.Relaxed*.34f;
+            Display.AnimState=Display.Vel.Len2D()>.35f?YSim::EActionAnim::Jog:YSim::EActionAnim::Idle;
+        }
+        Display.FacingYawRad=Track.Facing;
+        const float Target=FMath::RadiansToDegrees(Track.Facing);
+        const float Facing=HasStep?FMath::FixedTurn(float(GetActorRotation().Yaw),Target,685.f*FMath::Min(.087f,Dt)):Target;
+        SetActorLocationAndRotation(FVector(Display.Pos.X,Display.Pos.Y,Display.Pos.Z)*100.,FRotator(0,Facing,0));
+        SelectionRingComp->SetVisibility(false);
+        PoseRig(Display,false,Dt);
+        return;
+    }
     if(Performance.GoalPair.Active && Variants.Num()==4 && !Keeper){
         // Match positions stay frozen until the kick-off. Only the two presentation
         // actors run to a common point, play a shared take and then return on restart.
@@ -179,7 +209,7 @@ void AFootballPlayerActor::SyncFromSim(const YSim::FSimPlayer& SimP, bool bIsHum
         PoseRig(Display,false,Dt);
         return;
     }
-    SetActorLocation(FVector(SimP.Pos.X * 100.f, SimP.Pos.Y * 100.f, SimP.Pos.Z * 100.f));
+    const FVector SimLocation(SimP.Pos.X * 100.f, SimP.Pos.Y * 100.f, SimP.Pos.Z * 100.f);
 
 	if(Variants.Num()==4)
     {
@@ -202,11 +232,11 @@ void AFootballPlayerActor::SyncFromSim(const YSim::FSimPlayer& SimP, bool bIsHum
                 Facing=FMath::UnwindDegrees(Facing+ApproachBias);
         }
         const bool Turning=SimP.SkillTimer>0 && SimP.ActiveSkillType==2 && SimP.SkillFrame>=19;
-        if(HasStep && !Keeper && !Preparing && !Turning && SimP.AnimState!=YSim::EActionAnim::SlideTackle &&
-           (GetActorLocation()-LastRoot).Size2D()<75.){
+        if(OfficialRole==INDEX_NONE && HasStep && !Keeper && !Preparing && !Turning && SimP.AnimState!=YSim::EActionAnim::SlideTackle &&
+           (SimLocation-LastRoot).Size2D()<75.){
             // Separate the new tactical target from the direction that still carries weight.
             const float Pace=SimP.Vel.Len2D();
-            const FVector ToBall=LiveBall-GetActorLocation();
+            const FVector ToBall=LiveBall-SimLocation;
             if(Performance.Defending && !bHasBall && Pace<4.6f && ToBall.Size2D()<1200. && ToBall.Size2D()>55.){
                 Facing=ToBall.Rotation().Yaw;
             }else if(Pace>1.1f && !bHasBall){
@@ -214,11 +244,19 @@ void AFootballPlayerActor::SyncFromSim(const YSim::FSimPlayer& SimP, bool bIsHum
                 const float Lead=FMath::Clamp(FMath::FindDeltaAngleDegrees(TravelYaw,Facing),-22.f,22.f);
                 Facing=TravelYaw+Lead;
             }
+            if(!bHasBall && Performance.SharedContact && !Performance.Air.Active && SimP.SkillTimer<=0.f){
+                const float Follow=Performance.Contest.Interaction.RunningLane()*FMath::SmoothStep(1.25f,2.28f,Pace);
+                if(Follow>.001f){
+                    const float Travel=FMath::RadiansToDegrees(FMath::Atan2(SimP.Vel.Y,SimP.Vel.X));
+                    const float Open=FMath::Clamp(FMath::FindDeltaAngleDegrees(Travel,Facing),-5.3f,5.3f);
+                    Facing+=Follow*FMath::FindDeltaAngleDegrees(Facing,Travel+Open);
+                }
+            }
             const float PivotRate=310.f+SimP.Profile.Agility*1.45f;
             Facing=FMath::FixedTurn(float(GetActorRotation().Yaw),Facing,PivotRate*FMath::Clamp(Dt,0.f,.05f));
         }
         if(Keeper && HasStep && !Preparing && (SimP.RecoverTime>0.f || SimP.ReboundWindow>0.f || Recovery>0.f) &&
-           (GetActorLocation()-LastRoot).Size2D()<75. &&
+           (SimLocation-LastRoot).Size2D()<75. &&
            SimP.AnimState!=YSim::EActionAnim::GKDiveLeft && SimP.AnimState!=YSim::EActionAnim::GKDiveRight){
             const float From=GetActorRotation().Yaw;
             Facing=FMath::UnwindDegrees(From+FPlayerKeeperStop::RecoveryTurn(SimP.RecoverTime,
@@ -238,7 +276,6 @@ void AFootballPlayerActor::SyncFromSim(const YSim::FSimPlayer& SimP, bool bIsHum
             const float Aim=Facing+FMath::Clamp(FMath::FindDeltaAngleDegrees(Facing,Angle),-78.f,78.f)*.86f*Trap.Step();
             Facing=FMath::FixedTurn(float(GetActorRotation().Yaw),Aim,FMath::Min(Dt,.05f)*408.f);
         }
-        SetActorRotation(FRotator(0,Facing,0));
         if(Performance.Corner.Active){
             // During a corner the solver already supplies the timed, curved flight.
             // Never issue a second strike. Only project the final step onto the spot.
@@ -249,11 +286,27 @@ void AFootballPlayerActor::SyncFromSim(const YSim::FSimPlayer& SimP, bool bIsHum
             const float Plant=Base+Approach.Angle(SimP.Profile.LeftFoot);
             const float Following=FMath::SmoothStep(.026f,.31f,Approach.Age);
             Facing=FMath::UnwindDegrees(Plant+Following*FMath::FindDeltaAngleDegrees(Plant,Facing));
-            SetActorRotation(FRotator(0,Facing,0));
+            SetActorLocationAndRotation(SimLocation,FRotator(0,Facing,0));
             PoseRig(Delivery,false,Dt);
-        }else PoseRig(SimP,bHasBall,Dt);
+        }else{
+            // Propagate to the body, portrait and kit once per solved pose.
+            const auto& StepBack=Performance.Contest.Check;
+            if(Performance.SharedContact && StepBack.Moving() && !bHasBall && !Keeper &&
+               !Preparing && !Performance.Air.Active && !Trap.Primed && !Trap.Active){
+                auto Passer=SimP;
+                Passer.Pos+=StepBack.Shift;
+                Passer.Vel+=StepBack.Rate;
+                const FVector Lean(StepBack.Shift.X,StepBack.Shift.Y,0.);
+                SetActorLocationAndRotation(SimLocation+Lean*100.,FRotator(0,Facing,0));
+                PoseRig(Passer,false,Dt);
+            }else{
+                SetActorLocationAndRotation(SimLocation,FRotator(0,Facing,0));
+                PoseRig(SimP,bHasBall,Dt);
+            }
+        }
         return;
     }
+    SetActorLocation(SimLocation);
     float ExtraYawDeg = 0.f;
 	float BodyPitchDeg = 0.f;
 	float BodyRollDeg = 0.f;
@@ -353,15 +406,42 @@ void AFootballPlayerActor::SyncFromSim(const YSim::FSimPlayer& SimP, bool bIsHum
 	}
 }
 
+bool AFootballPlayerActor::UseBodyFit() const
+{
+    return AdaptiveBody && !(Face.Style && !Face.Style->Portrait.IsEmpty()
+        && (!Face.Requested.IsNone() || (!Performance.Observed && Face.Roster.IsNone() && !BodyFit.ExplicitFrame)));
+}
+
+void AFootballPlayerActor::FitSkeleton(TArray<FTransform>& Bones) const
+{
+    if(UseBodyFit()) Performance.Binding.FitToPlayer(Bones,BodyFit);
+}
+
+bool AFootballPlayerActor::SetPlayerBodyProfile(float Inseam,float Reach,float GirthBias,float ShoulderBias,const TArray<float>& Frame)
+{
+    if(!AdaptiveBody || (!Frame.IsEmpty() && Frame.Num()!=6) || !FMath::IsFinite(Inseam) ||
+       !FMath::IsFinite(Reach) || !FMath::IsFinite(GirthBias) || !FMath::IsFinite(ShoulderBias))return false;
+    for(float V:Frame)if(!FMath::IsFinite(V))return false;
+    BodyFit=FPlayerProportions::Make(BodyHeightM,BodyMassKg,Keeper,Inseam,Reach,GirthBias,ShoulderBias);
+    BodyFit.ExplicitFrame=Frame.Num()==6;
+    for(int32 J=0;J<Frame.Num();++J)BodyFit.Shape[J]=FPlayerProportions::Bound(Frame[J]);
+    LastPose.Reset(); BlendFrom.Reset(); PriorContest.Reset(); Transition=0; Performance.HasSwing=false;
+    Replant[0]=Replant[1]=0; Locked[0]=Locked[1]=false;
+    Face.LastId=MIN_int32;
+    if(BodyFit.ExplicitFrame && Face.Requested.IsNone())Athlete->SetRelativeScale3D(BodyPivot->GetRelativeScale3D());
+    return true;
+}
+
 void AFootballPlayerActor::PrepareRig(bool GK,FLinearColor Tint,FVector Size)
 {
+    ResetGarment();
     Performance=FPlayerPresentation{};
     ThrowHeld=false;ThrowAge=2;AirVisible=false;
     SkillBaseFoot=SkillBaseId=SkillBaseFrame=-1;
     SeenContact=0;ContactAge=1;RecoveryLoad=ContactSign=0;
     Keeper=GK;HasStep=false;Brake=BrakeHold=Cut=0;LastSection=-1;
     FilteredAccel=LastVelocity=FVector::ZeroVector;
-    LastPose.Reset(); BlendFrom.Reset(); Transition=0; ActiveMotion=NAME_None;
+    LastPose.Reset(); BlendFrom.Reset(); PriorContest.Reset(); Transition=0; ActiveMotion=NAME_None;
     Replant[0]=Replant[1]=0;Locked[0]=Locked[1]=false;
     Variants.Reset(); Motions.Reset(); Detail=-1;
     Previous=YSim::EActionAnim::Idle; Recovery=Cycle=0; LastStrike=0;
@@ -373,13 +453,16 @@ void AFootballPlayerActor::PrepareRig(bool GK,FLinearColor Tint,FVector Size)
     if(Groom)Groom->SetVisibility(false);
     ShowProp(NAME_None,0);
     CastReady=FPackageName::DoesPackageExist(TEXT("/Game/MatchPlayers/Performance/Keeper34Match_LOD3"));
+    const int32 CompleteBody=MatchBodySet::Active();
+    AdaptiveBody=CompleteBody>0;
+    CastReady|=AdaptiveBody;
     const bool Fitted=CastReady && FPackageName::DoesPackageExist(TEXT("/Game/MatchPlayers/Performance/Keeper37Match_LOD0"))
         && FPackageName::DoesPackageExist(TEXT("/Game/MatchPlayers/Performance/Outfield37Match_LOD0"));
     const bool Portrait=CastReady && !Fitted && FPackageName::DoesPackageExist(TEXT("/Game/MatchPlayers/Performance/Keeper36Match_LOD0"))
         && FPackageName::DoesPackageExist(TEXT("/Game/MatchPlayers/Performance/Outfield36Match_LOD0"));
     for(int32 L=0;L<4;++L)
     {
-        const FString Key=FString::Printf(TEXT("%s%dMatch_LOD%d"),GK?TEXT("Keeper"):TEXT("Outfield"),L==0 && Fitted?37:L==0 && Portrait?36:CastReady?34:32,L);
+        const FString Key=FString::Printf(TEXT("%s%dMatch_LOD%d"),GK?TEXT("Keeper"):TEXT("Outfield"),AdaptiveBody?CompleteBody:L==0 && Fitted?37:L==0 && Portrait?36:CastReady?34:32,L);
         auto* Mesh=LoadObject<USkeletalMesh>(nullptr,*FString::Printf(TEXT("/Game/MatchPlayers/%s%s.%s"),
             CastReady?TEXT("Performance/"):TEXT(""),*Key,*Key));
         if(!Mesh) break;
@@ -396,7 +479,7 @@ void AFootballPlayerActor::PrepareRig(bool GK,FLinearColor Tint,FVector Size)
     if(!Ready){Variants.Reset();UE_LOG(LogTemp,Warning,TEXT("Personmodel incomplete"));return;}
     const double Reference = 2.*Variants[0]->GetImportedBounds().BoxExtent.Z;
     const double Fit = Reference>145. && Reference<215. ? 180./Reference : 1.;
-    BodyPivot->SetRelativeScale3D(FVector(Size.X,Size.Y,Size.Z*Fit));
+    BodyPivot->SetRelativeScale3D(AdaptiveBody?FVector(Size.Z*Fit):FVector(Size.X,Size.Y,Size.Z*Fit));
     Athlete->SetRelativeScale3D(BodyPivot->GetRelativeScale3D());
     UE_LOG(LogTemp,Display,TEXT("Size46 player=%s base=%.3f target=%.2f fitted=%.3f far=%.3f"),
            *Variants[0]->GetName(),Reference,180.*Size.Z,Reference*Size.Z*Fit,
@@ -405,7 +488,8 @@ void AFootballPlayerActor::PrepareRig(bool GK,FLinearColor Tint,FVector Size)
     Athlete->SetAnimationMode(EAnimationMode::AnimationSingleNode);
     Athlete->SetComponentTickEnabled(false);
     Athlete->EmptyOverrideMaterials();
-    Uniform=Athlete->CreateDynamicMaterialInstance(Athlete->GetMaterialIndex(TEXT("Kit")));
+    const int32 Legacy=Athlete->GetMaterialIndex(TEXT("Kit"));
+    Uniform=Legacy==INDEX_NONE ? nullptr : Athlete->CreateDynamicMaterialInstance(Legacy);
     if(Uniform) Uniform->SetVectorParameterValue(TEXT("Club"),Tint);
     auto Local=[this](FName Bone,FVector Point){
         FTransform Bind=FTransform::Identity;
@@ -456,6 +540,9 @@ void AFootballPlayerActor::PoseRig(const YSim::FSimPlayer& P,bool Carry,float Dt
     int L=FMath::Max(0,Detail);
     while(L<3 && Dist>Limits[L]+120) ++L;
     while(L>0 && Dist<Limits[L-1]-120) --L;
+    // The live camera can be across the pitch when this pose is recorded.
+    // Keep the face, headset, pockets and watch for the reverse shot.
+    if (OfficialRole==0 && OfficialState.Gesture==YSim::Laws::Signal::VideoReview) L=0;
     bool Changed=L!=Detail;
     if(Changed)
     {
@@ -466,7 +553,7 @@ void AFootballPlayerActor::PoseRig(const YSim::FSimPlayer& P,bool Carry,float Dt
         // Distant skinned meshes still cast VSM shadows. Avoid rebuilding their
         // ray tracing acceleration structures beyond the two near-detail tiers.
         Athlete->SetVisibleInRayTracing(L<2);
-        Athlete->SetMaterial(Athlete->GetMaterialIndex(TEXT("Kit")),Uniform);
+        if(Uniform) Athlete->SetMaterial(Athlete->GetMaterialIndex(TEXT("Kit")),Uniform);
     }
     const FName RosterKey=P.Profile.PortraitKey.empty()?NAME_None:FName(UTF8_TO_TCHAR(P.Profile.PortraitKey.c_str()));
     const bool NewIdentity=Face.Roster!=RosterKey;
@@ -522,7 +609,7 @@ void AFootballPlayerActor::PoseRig(const YSim::FSimPlayer& P,bool Carry,float Dt
     const float SprintStride=FMath::Lerp(308.f,363.f,FMath::SmoothStep(6.1f,8.5f,Speed));
     Performance.Strides.Prepare(GetActorTransform().InverseTransformVectorNoScale(V));
     const bool FieldStride=(Performance.Observed || P.Index==22) && Performance.Strides.IsValid() && !Keeper && !Carry;
-    const float Stride=(FieldStride?Performance.Strides.Length:Fast?SprintStride:Speed>6.4f?280.f:Authored?238.f:Speed>2.4f?202.f:140.f)*Athlete->GetRelativeScale3D().Y;
+    const float Stride=(FieldStride?Performance.Strides.Length:Fast?SprintStride:Speed>6.4f?280.f:Authored?238.f:Speed>2.4f?202.f:140.f)*Athlete->GetRelativeScale3D().Y*(UseBodyFit()?BodyFit.Leg:1.f);
     const float Rate=Speed>.35f?float(FMath::Min(Travel,double(Dt*1200.f)))/Stride:Dt*.68f;
     // Continue alternating support through the last short steps even as travel tends to zero.
     const float Quick=FMath::Max(Brake,.6f*FMath::Abs(Cut));
@@ -632,11 +719,16 @@ void AFootballPlayerActor::PoseRig(const YSim::FSimPlayer& P,bool Carry,float Dt
     Performance.Choose(P,LiveBall,GetActorTransform(),Keeper,Carry,Strike,Hit,Cycle,Brake,Cut,
         ContactAge,RecoveryLoad,LastTap,SafeDt,Recovery,Section);
     const bool Kick=Strike && !Performance.Throwing && !Performance.OnCue;
-    if(CastReady && L==0)
+    if(CastReady && L==0 && !UseBodyFit())
         Face.Evaluate(Athlete,Performance,Speed,RecoveryLoad,P.Profile.Strength,P.Stamina,Action==State::Celebrate);
-    if(CastReady && Face.Style && !Face.Style->Portrait.IsEmpty())
-        Face.Express(Groom,Performance.Clock,FMath::Clamp(Speed*.087f+Performance.Fatigue*.28f+.10f,.1f,1.f),
-            Action==State::Celebrate?.84f:0.f,FMath::Clamp(-Performance.GazeYaw/60.f,-.77f,.77f));
+    if(CastReady && Face.Style && !Face.Style->Portrait.IsEmpty()){
+        const auto EffortFace=Performance.SharedContact && Action!=State::Celebrate ?
+            PlayerContact::Expression::Read(Performance.Contest.Interaction) : PlayerContact::Expression{};
+        const float Breath=Speed*.087f+Performance.Fatigue*.28f+.10f+EffortFace.Exhale*.70f+EffortFace.Jaw*.34f;
+        Face.Express(Groom,Performance.Clock,FMath::Clamp(Breath,.1f,1.f),
+            Action==State::Celebrate?.84f:0.f,FMath::Clamp(-Performance.GazeYaw/60.f,-.77f,.77f),false,
+            FMath::Clamp(Performance.GazePitch/42.f,-.73f,.61f),FMath::Max3(Performance.Flinch,RecoveryLoad,EffortFace.Tension));
+    }
     // Quantize uniform updates. Distant geometry uses the same dye and weather values.
     if(CastReady)UpdateSurface(FMath::Clamp(Performance.Water*.82f+Performance.Snow*.16f+
         .26f*Performance.Fatigue+.075f*FMath::SmoothStep(2.f,8.f,Speed),0.f,1.f));
@@ -649,6 +741,8 @@ void AFootballPlayerActor::PoseRig(const YSim::FSimPlayer& P,bool Carry,float Dt
     // During a ground finish the fallback locomotion sequence changes, but the
     // full-body track is still the same. Do not start a second entry blend.
     if(Performance.Rising && !Changed)Switch=false;
+    if(Performance.Contest.Full && Performance.OnCue && !Changed &&
+       Performance.MotionName==Performance.PreviousName && Performance.Mirrored==Performance.PreviousMirror)Switch=false;
     LastSection=Section;
     ActiveMotion=Key;
     if(NewClip)Athlete->SetAnimation(Clip);
@@ -666,7 +760,16 @@ void AFootballPlayerActor::PoseRig(const YSim::FSimPlayer& P,bool Carry,float Dt
         BootEnds(Left,Heel,SupportFrom);
         if(Switch || P.WindTicks==P.WindLength)FootPlant.Armed=false;
     }
-    Athlete->SetRelativeLocation(FVector(Performance.RunIn,0,0));
+    const auto& Incident=Performance.Contest.Interaction.Event;
+    if(Performance.SharedContact && Performance.Contest.Full && Incident.Age<.52f &&
+       Incident.Part==PlayerContact::Role::Challenger && Incident.Approach!=PlayerContact::Strike::Auto &&
+       Performance.MotionName==Performance.PreviousName && !Changed){
+        // Carry the foot-to-ball alignment over the whistle while the same
+        // aerial take lands. Dropping it in one frame moved the hips by 31 cm.
+        FVector Old=Athlete->GetComponentLocation()-GetActorLocation();
+        Old.Z=0.;
+        Athlete->SetWorldLocation(GetActorLocation()+Old.GetClampedToMaxSize2D(32.)*FMath::Exp(-11.f*SafeDt));
+    }else Athlete->SetRelativeLocation(FVector(Performance.RunIn,0,0));
     if(Kick)
     {
         auto Touch=[&](){return Athlete->GetSocketTransform(Left?TEXT("foot_l"):TEXT("foot_r")).TransformPosition(StrikePoint(!Left,P.StrikeType));};
@@ -675,6 +778,7 @@ void AFootballPlayerActor::PoseRig(const YSim::FSimPlayer& P,bool Carry,float Dt
         {
             if(Performance.Clip)Mesh->Adjust=[&](TArray<FTransform>& Bones){
                 Performance.Apply(Bones,Performance.Clip->Marker());
+                FitSkeleton(Bones);
             };
             Evaluate(Marker);
             Mesh->Adjust=nullptr;
@@ -739,13 +843,30 @@ void AFootballPlayerActor::PoseRig(const YSim::FSimPlayer& P,bool Carry,float Dt
         Athlete->SetWorldLocation(GetActorLocation()+Correction*PlantAlpha+GetActorForwardVector()*Performance.RunIn*(1.f-PlantAlpha));
         if(Hit) UE_LOG(LogTemp,Verbose,TEXT("RawMarker %d error_cm %.2f shift %.1f ball_z %.2f foot_z %.2f left %d"),P.StrikeType,FMath::Abs(FVector::Dist(Touch(),Centre)-11.),Correction.Size(),Centre.Z,Touch().Z,Left);
     }
-    if(!Performance.Air.Active && !Strike && !Performance.Throwing && ThrowAge>1.f && !Performance.OnCue && !Changed && !Switch && L==3 && !Carry && !Keeper && P.BraceTime<=0 && RecoveryLoad<=0 && (GFrameCounter+P.Index)%2){
+    if(OfficialRole==INDEX_NONE && !Performance.Air.Active && !Strike && !Performance.Throwing && ThrowAge>1.f && !Performance.OnCue && !Changed && !Switch && L==3 && !Performance.Contest.InUse() && !Carry && !Keeper && P.BraceTime<=0 && RecoveryLoad<=0 && (GFrameCounter+P.Index)%2){
         Performance.HasSwing=false;
         return;
     }
     Mesh->Adjust=[&](TArray<FTransform>& Bones){
-        Performance.Apply(Bones);
+        const bool Authored=Performance.Apply(Bones);
+        FitSkeleton(Bones);
+        if(Authored && !Performance.UpperOnly && !Performance.IsStride && UseBodyFit() && OfficialRole==INDEX_NONE)
+            Performance.Binding.FitGround(Performance.Clip,Performance.Frame,Performance.MirrorSample(),false,
+                FMath::SmoothStep(.65f,1.f,Performance.Weight),BodyFit,Bones);
+        if(Performance.OnCue && Keeper && UseBodyFit() && Performance.Clip && !Performance.Clip->Cradle.IsEmpty())
+            Performance.Binding.FitPresentationCatch(Performance.Clip,Performance.Frame,Performance.MirrorSample(),
+                Athlete->GetComponentTransform().GetScale3D().Z,BodyFit.Hand,Bones);
         SolvePose(Bones,P,Switch,Hit,Kick,Carry,Dt,Kick?Alpha:0.f);
+        if(Performance.SharedContact && Performance.Contest.Interaction.InUse() &&
+           !Performance.Contest.Full && OfficialRole==INDEX_NONE){
+            const auto& RefPose=Variants[Detail]->GetRefSkeleton();
+            PriorContest.SetNumUninitialized(Bones.Num());
+            for(int I=0;I<Bones.Num();++I){
+                const int Parent=RefPose.GetParentIndex(I);
+                PriorContest[I]=Parent<0?Bones[I]:Bones[I].GetRelativeTransform(Bones[Parent]);
+            }
+        }else PriorContest.Reset();
+        if (OfficialRole!=INDEX_NONE) OfficialPose(Bones,SafeDt);
         // Retain the visible centre of the pelvis only near a jump. A sudden
         // change of clip must not rewrite a planted player's previous support.
         if(Performance.Air.Active || Performance.Air.Load>.01f || Performance.Air.Ready>0.f){
@@ -757,9 +878,15 @@ void AFootballPlayerActor::PoseRig(const YSim::FSimPlayer& P,bool Carry,float Dt
     };
     Evaluate(Time<0?Cycle*Clip->GetPlayLength():Time);
     Mesh->Adjust=nullptr;
+    if(CastReady && L==0 && UseBodyFit()){
+        Face.Evaluate(Athlete,Performance,Speed,RecoveryLoad,P.Profile.Strength,P.Stamina,Action==State::Celebrate,&BodyFit);
+        Mesh->PublishBodyShapes();
+    }
+    PublishGarment();
     UpdateThrow(Hit,SafeDt);
     UpdateAerialBall();
     ShowProp(Performance.MotionName,Performance.Frame);
+    if (OfficialRole!=INDEX_NONE) OfficialEquipment(SafeDt);
 #if WITH_EDITOR
     if(Keeper && Performance.Observed && Performance.Stop.Marker){
         // Report after mesh evaluation. Anisotropic player scale does not
@@ -925,7 +1052,7 @@ void AFootballPlayerActor::SolvePose(TArray<FTransform>& B,const YSim::FSimPlaye
         (ActiveMotion==TEXT("Move_Sprint") || ActiveMotion==TEXT("Move_Jog") ||
          ActiveMotion==TEXT("Take25_01R") || ActiveMotion==TEXT("Take25_01L")))?
         FMath::SmoothStep(3.2f,7.2f,Speed)*(Carry?.83f:1.f)*(Performance.IsStride?.63f:1.f):0.f;
-    if(P.Relaxed<=0 && !Performance.Clip && Detail>1 && Brake<.05f && FMath::Abs(Cut)<.08f && Drive<=0 && !Strike && !Carry && !Keeper && P.BraceTime<=0 && RecoveryLoad<=0 && P.AirLeapTimer<=0 && !P.bInCornerBoxReady && !Switch && Transition<=0){
+    if(P.Relaxed<=0 && !Performance.Contest.InUse() && !Performance.Clip && Detail>1 && Brake<.05f && FMath::Abs(Cut)<.08f && Drive<=0 && !Strike && !Carry && !Keeper && P.BraceTime<=0 && RecoveryLoad<=0 && P.AirLeapTimer<=0 && !P.bInCornerBoxReady && !Switch && Transition<=0 && (!UseBodyFit() || !BodyFit.HasLengths())){
         // No full FK/IK pass for distant locomotion. Preserve the local pose for the next transition.
         const auto Raw=Athlete->GetBoneSpaceTransformsView();
         if(Raw.Num()==B.Num()){
@@ -936,8 +1063,9 @@ void AFootballPlayerActor::SolvePose(TArray<FTransform>& B,const YSim::FSimPlaye
     }
     if(Switch && LastPose.Num()==B.Num())
     {
-        BlendFrom=LastPose;
-        Duration=LastSection==4?.075f:Strike?FMath::Min(.11f,FMath::Max(.016f,P.WindTicks/60.f)):Keeper?.17f:.135f;
+        const bool Entry=Performance.Contest.Full && Performance.Contest.Interaction.Event.Age<.12f;
+        BlendFrom=Entry && PriorContest.Num()==B.Num()?PriorContest:LastPose;
+        Duration=Performance.Contest.Full?Performance.Contest.Entry:LastSection==4?.075f:Strike?FMath::Min(.11f,FMath::Max(.016f,P.WindTicks/60.f)):Keeper?.17f:.135f;
         Transition=Duration;
     }
     if(Performance.Stop.Diving && !Performance.Stop.Cradling)
@@ -963,7 +1091,7 @@ void AFootballPlayerActor::SolvePose(TArray<FTransform>& B,const YSim::FSimPlaye
         }
     };
     if(Transition>0) FK(0);
-    if(P.Relaxed<=0 && !Performance.Clip && Detail>1 && Brake<.05f && FMath::Abs(Cut)<.08f && Drive<=0 && !Strike && !Carry && !Keeper && P.BraceTime<=0 && RecoveryLoad<=0 && P.AirLeapTimer<=0 && !P.bInCornerBoxReady){Replant[0]=Replant[1]=0;Locked[0]=Locked[1]=false;return;}
+    if(P.Relaxed<=0 && !Performance.Contest.InUse() && !Performance.Clip && Detail>1 && Brake<.05f && FMath::Abs(Cut)<.08f && Drive<=0 && !Strike && !Carry && !Keeper && P.BraceTime<=0 && RecoveryLoad<=0 && P.AirLeapTimer<=0 && !P.bInCornerBoxReady){Replant[0]=Replant[1]=0;Locked[0]=Locked[1]=false;return;}
     // Keep the transition history independent of IK offsets to prevent feedback drift.
     TArray<FTransform,TInlineAllocator<64>> Local;
     Local.Append(LastPose.GetData(),B.Num());
@@ -1141,8 +1269,9 @@ void AFootballPlayerActor::SolvePose(TArray<FTransform>& B,const YSim::FSimPlaye
             }
         }
         Update(Hip);
-        if(P.Relaxed<=0 && !Performance.Clip && Detail>1 && Brake<.05f && FMath::Abs(Cut)<.08f && !Carry && P.BraceTime<=0 && RecoveryLoad<=0){Replant[0]=Replant[1]=0;Locked[0]=Locked[1]=false;return;}
+        if(P.Relaxed<=0 && !Performance.Contest.InUse() && !Performance.Clip && Detail>1 && Brake<.05f && FMath::Abs(Cut)<.08f && !Carry && P.BraceTime<=0 && RecoveryLoad<=0){Replant[0]=Replant[1]=0;Locked[0]=Locked[1]=false;return;}
     }
+    int Foot[2]={Bone(TEXT("foot_l")),Bone(TEXT("foot_r"))};
     auto Aim=[&](int Joint,int End,FVector Target){
         const FVector O=B[Joint].GetLocation();
         const auto D=FQuat::FindBetweenVectors(B[End].GetLocation()-O,Target-O);
@@ -1168,14 +1297,91 @@ void AFootballPlayerActor::SolvePose(TArray<FTransform>& B,const YSim::FSimPlaye
             Bend=FVector::VectorPlaneProject(FVector::RightVector,Axis).GetSafeNormal();
             if(Bend.IsNearlyZero())return;
         }
-        Aim(Thigh,Knee,Root+Axis*X+Bend*FMath::Sqrt(FMath::Max(0.,A*A-X*X)));
+        const double Arc=FMath::Sqrt(FMath::Max(0.,A*A-X*X));
+        // A planted boot keeps its target. The knee still has one angular
+        // degree of freedom about the hip-to-ankle line. Give the runner beside
+        // it room to pass without shortening either leg segment.
+        if(Arc>2. && Performance.SharedContact && !Keeper && !Strike && !Performance.OnCue &&
+           !Performance.Trapping && !Performance.Air.Active && !Performance.Throwing && !Recovery &&
+           P.SkillTimer<=0.f && Performance.Contest.Interaction.Guard()>.01f &&
+           (End==Foot[0] || End==Foot[1])){
+            const auto& Pressure=Performance.Contest.Interaction;
+            const FVector Hinge=World.TransformPosition(Root+Axis*X)-GetActorLocation();
+            const double Radius=World.TransformVector(Bend*Arc).Size();
+            for(const auto& S:Pressure.Sides){
+                if(S.Guard<.01f || S.Distance>.97f || S.Kind==PlayerContact::Shape::Low)continue;
+                const FVector N(S.Normal.X,S.Normal.Y,0.);
+                const FVector Normal=World.InverseTransformVectorNoScale(N);
+                const FVector Projection=FVector::VectorPlaneProject(Normal,Axis);
+                const double Span=Projection.Size();
+                const double Frontal=S.Front>.2f && !S.Parallel?.92:0.;
+                const double Amount=FMath::Max(Frontal,FMath::SmoothStep(.23,.81,FMath::Abs(double(S.Side))))*S.Guard;
+                if(Span<.1 || Amount<.001)continue;
+                const double Limit=S.Distance*50.-S.Width*50.-9.95;
+                const double Projected=FVector::DotProduct(Hinge,N)+Radius*FVector::DotProduct(Bend,Projection);
+                if(Projected<Limit)continue;
+                const double Along=FVector::DotProduct(Bend,Projection)/Span;
+                const double To=FMath::Clamp(Along-(Projected-Limit)/FMath::Max(.2,Radius*Span),-.95,1.);
+                const double Change=FMath::Clamp(FMath::Acos(To)-FMath::Acos(FMath::Clamp(Along,-1.,1.)),0.,.68)*Amount;
+                const double Turn=FVector::DotProduct(FVector::CrossProduct(Axis,Bend),Projection)>0.?-1.:1.;
+                Bend=FQuat(Axis,Turn*Change).RotateVector(Bend);
+            }
+        }
+        Aim(Thigh,Knee,Root+Axis*X+Bend*Arc);
         B[End]=Local[End]*B[Knee];
         Aim(Knee,End,Root+Axis*D);
         Local[End].SetRotation((B[Knee].GetRotation().Inverse()*Rot).GetNormalized());
         Update(End);
     };
     using State=YSim::EActionAnim;
+#include "PlayerContactPose.inl"
+#include "PlayerContactSupport.inl"
     if(Performance.OnCue){
+        if(Keeper && P.Distribution.Visible() && Performance.Clip &&
+           (Performance.MotionName==TEXT("Underarm") || Performance.MotionName==TEXT("KeeperThrow")))
+        {
+            // Fit one glove during the arm swing. The physics step may have
+            // moved the free ball by the time the release pose is rendered.
+            const auto& Delivery=P.Distribution;
+            const int PalmSide=P.Profile.LeftFoot?0:1;
+            const int WristIndex=Bone(PalmSide?TEXT("hand_r"):TEXT("hand_l"));
+            if(WristIndex>0 && (Delivery.Holding() || Delivery.Contact()))
+            {
+                const auto& Release=Delivery.AtRelease;
+                const FVector Centre=Delivery.Contact()?FVector(Release.X,Release.Y,Release.Z)*100.:LiveBall;
+                const FVector PalmSite=World.TransformPosition(B[WristIndex].TransformPosition(Palm[PalmSide]));
+                FVector Site=PalmSite;
+                if(Delivery.Frame>=Delivery.Marker()-4 && UseBodyFit())
+                {
+                    float Weights[11]{};
+                    ContactWeights(Weights);
+                    FVector Registered;
+                    if(Performance.Binding.Surface(Performance.Clip,0,B,Performance.MirrorSample(),Weights,Registered))
+                        Site=FMath::Lerp(PalmSite,World.TransformPosition(Registered),
+                            FMath::SmoothStep(-4.,0.,double(Delivery.Frame-Delivery.Marker())));
+                }
+                const FVector Offset=Site-Centre;
+                const FVector PalmDelta=Offset.GetSafeNormal()*(11.-Offset.Size());
+                Solve(WristIndex,B[WristIndex].GetLocation()+
+                    World.InverseTransformVector(PalmDelta.GetClampedToMaxSize(17.)));
+            }
+        }
+        // The lead foot of the runner already clears the bent knee. Only the
+        // trailing boot changes height during the measured airborne interval.
+        const auto& Contact=Performance.Contest;
+        const auto& Reach=Contact.AnkleCm;
+        const FVector AnchorDelta(Reach.X,Reach.Y,Reach.Z);
+        const int SwingBoot=Foot[Contact.LeftBoot?0:1];
+        if(Contact.Full && SwingBoot>0 && AnchorDelta.SizeSquared()>.000004){
+            const FVector Move=World.InverseTransformVector(AnchorDelta);
+            Solve(SwingBoot,B[SwingBoot].GetLocation()+Move);
+        }
+        const int Trail=Foot[Contact.Mirror?0:1];
+        if(Contact.Full && Trail>0 && FMath::Abs(Contact.TrailCm)>.002f){
+            const FVector Lift=World.InverseTransformVector(FVector(0.,0.,Contact.TrailCm));
+            Solve(Trail,B[Trail].GetLocation()+Lift);
+        }
+        ProtectSoles();
         Locked[0]=Locked[1]=false;Replant[0]=Replant[1]=0;
         return;
     }
@@ -1227,6 +1433,23 @@ void AFootballPlayerActor::SolvePose(TArray<FTransform>& B,const YSim::FSimPlaye
             const double Weight=FMath::SmoothStep(0.,.53,Lift);
             const double Advance=Lift*Lift*(1.-ClaimIn);
             FVector Offset=Drift*(Stretch*Advance);
+            // Two players may aim for the same high ball. Keep the elevated
+            // shoulder pair on opposite sides of the contest line. The winning
+            // forehead still owns the ball pose. The loser yields earlier.
+            if(!UseHands && Performance.SharedContact){
+                const auto& Contest=Performance.Contest.Interaction;
+                const FVector AtHip=World.TransformPosition(B[Hip].GetLocation())-GetActorLocation();
+                for(const auto& Lane:Contest.Sides){
+                    if(Lane.Guard<=.001 || Lane.Distance>1.22f)continue;
+                    const FVector N(Lane.Normal.X,Lane.Normal.Y,0.);
+                    const double Demand=FVector::DotProduct(AtHip+Offset,N);
+                    const double Shoulder=FMath::Abs(FVector::DotProduct(N,GetActorRightVector()));
+                    const double Edge=18.5+9.4*Shoulder+1.35*BodyFit.Shape[0]+(Air.Winner?-1.9:2.4);
+                    const double Supply=Lane.Distance*50.-Lane.Width*50.-Edge;
+                    const double Pressure=FMath::SmoothStep(.0,.56,double(Lane.Guard));
+                    Offset-=N*FMath::Clamp(Demand-Supply,0.,26.)*Pressure;
+                }
+            }
             Offset.Z=(100.*P.AirLeapHeight*Lift-SimLift)-ClipRise*World.GetScale3D().Z*Weight;
             const FVector Fore=World.TransformPosition(B[Skull].TransformPosition(Forehead));
             const double Wanted=100.*Air.Aim.Z-(UseHands?34.:5.);
@@ -1290,6 +1513,7 @@ void AFootballPlayerActor::SolvePose(TArray<FTransform>& B,const YSim::FSimPlaye
                 }
             }
         }
+        if(!UseHands)ShapeContest(true);
         Replant[0]=Replant[1]=0;Locked[0]=Locked[1]=false;
         return;
     }
@@ -1477,8 +1701,17 @@ void AFootballPlayerActor::SolvePose(TArray<FTransform>& B,const YSim::FSimPlaye
         if(Gain>.001 && !LiveBall.IsNearlyZero()){
             const int Hands[]={Bone(TEXT("hand_l")),Bone(TEXT("hand_r"))};
             if(Hands[0]<1 || Hands[1]<1)return;
-            const FVector Want[]={LiveBall+ThrowGrip(0)*(12.205/12.065),LiveBall+ThrowGrip(1)*(12.205/12.065)};
-            auto Position=[&](int S){return World.TransformPosition(B[Hands[S]].TransformPosition(Palm[S]));};
+            FVector Offsets[2];
+            const double HeightScale=World.GetScale3D().Z;
+            const bool Registered=UseBodyFit() && Performance.Clip &&
+                Performance.Binding.GloveOffset(Performance.Clip,Performance.Frame,Performance.MirrorSample(),0,HeightScale,BodyFit.Hand,B,Offsets[0]) &&
+                Performance.Binding.GloveOffset(Performance.Clip,Performance.Frame,Performance.MirrorSample(),1,HeightScale,BodyFit.Hand,B,Offsets[1]);
+            const FVector Want[]={Registered?LiveBall:LiveBall+ThrowGrip(0)*(12.205/12.065),
+                                  Registered?LiveBall:LiveBall+ThrowGrip(1)*(12.205/12.065)};
+            auto Position=[&](int S){
+                return World.TransformPosition(Registered?B[Hands[S]].GetLocation()+Offsets[S]:
+                    B[Hands[S]].TransformPosition(Palm[S]));
+            };
             // Predict unreachable wrists before elbow IK. A keeper lowers the
             // shoulders as a pair, then reaches independently through each
             // clavicle. Do not lengthen the bones or slide the supporting knee.
@@ -1522,11 +1755,15 @@ void AFootballPlayerActor::SolvePose(TArray<FTransform>& B,const YSim::FSimPlaye
                 Local[H].SetRotation((B[Ref.GetParentIndex(H)].GetRotation().Inverse()*WristRot[S]).GetNormalized());
                 Update(H);
                 if(P.ScoopTime>.44f)
-                    UE_LOG(LogTemp,Display,TEXT("Catch25 hand %d gap_cm %.2f"),S,FVector::Dist(Position(S),LiveBall)-11.);
+                    UE_LOG(LogTemp,Display,TEXT("Catch25 hand %d gap_cm %.2f"),S,FVector::Dist(Position(S),LiveBall)-(Registered?0.:11.));
             }
 #if WITH_EDITOR
             if(Gain>.99 && (FParse::Param(FCommandLine::Get(),TEXT("StadiumSeason")) ||
                             FParse::Param(FCommandLine::Get(),TEXT("KeeperGather37")))){
+                if(Registered){
+                    UE_LOG(LogTemp,Display,TEXT("Hold59 live id=%d sample=%.3f left_mm=%.4f right_mm=%.4f"),
+                        P.Index,Performance.Frame,10.*FVector::Dist(Position(0),LiveBall),10.*FVector::Dist(Position(1),LiveBall));
+                }
                 UE_LOG(LogTemp,Display,TEXT("Collect37 id=%d frame=%.2f z=%.2f hold=%.3f left_cm=%.3f right_cm=%.3f"),
                     P.Index,Performance.Frame,LiveBall.Z,P.HoldTime,FVector::Dist(Position(0),Want[0]),FVector::Dist(Position(1),Want[1]));
             }
@@ -1591,8 +1828,11 @@ void AFootballPlayerActor::SolvePose(TArray<FTransform>& B,const YSim::FSimPlaye
         }
         return;
     }
-    if(!Performance.Grounded || Recovery>0 || P.AnimState==State::SlideTackle || (P.Pos.Z>.04f && P.SkillTimer<=0)){Replant[0]=Replant[1]=0;Locked[0]=Locked[1]=false;return;}
-    int Foot[2]={Bone(TEXT("foot_l")),Bone(TEXT("foot_r"))};
+    if(!Performance.Grounded || Recovery>0 || P.AnimState==State::SlideTackle || (P.Pos.Z>.04f && P.SkillTimer<=0)){
+        if(Performance.Air.Active || Performance.Air.Ready>.015f || P.AirLeapTimer>0.f)ShapeContest(true);
+        ProtectSoles();
+        Replant[0]=Replant[1]=0;Locked[0]=Locked[1]=false;return;
+    }
     int Toe[2]={Bone(TEXT("ball_l")),Bone(TEXT("ball_r"))};
     // Horizontal acceleration drives a small centre-of-mass shift, with a counter-turn at the shoulders.
     if(P.BraceTime>0 && !Strike && !Keeper && !Recovery){
@@ -1656,7 +1896,13 @@ void AFootballPlayerActor::SolvePose(TArray<FTransform>& B,const YSim::FSimPlaye
     const double ContactAmount=Touching?Arrival.Grip():0.;
     const int Torso=Bone(TEXT("spine_03"));
     const int TrapHip=Touching && Arrival.Part==TrapSite::Thigh?Bone(Taking?TEXT("thigh_r"):TEXT("thigh_l")):-1;
+    float Clothing[11]{};
+    const bool HaveSkin=Touching && UseBodyFit() && Performance.Clip && !Performance.Clip->Surfaces.IsEmpty();
+    if(HaveSkin)ContactWeights(Clothing);
     auto BodySite=[&](){
+        FVector Registered;
+        if(HaveSkin && Performance.Binding.Surface(Performance.Clip,0,B,Performance.MirrorSample(),Clothing,Registered))
+            return Registered;
         return TrapHip>0?B[TrapHip].TransformPosition(TrapThigh[Taking]):
             B[Torso].TransformPosition(TrapChest);
     };
@@ -1720,8 +1966,10 @@ void AFootballPlayerActor::SolvePose(TArray<FTransform>& B,const YSim::FSimPlaye
             Replant[S]=0;Locked[S]=false;
             if(!TakingFoot || ContactAmount<.001)continue;
             const bool SoleDown=Arrival.Part==TrapSite::Sole;
-            const FVector Contact=SoleDown?B[Toe[S]].TransformPosition(Sole[S]):
-                F.TransformPosition(Arrival.Part==TrapSite::Intercept?KickToeLocal[S]:InsideLocal[S]);
+            FVector Contact;
+            if(!HaveSkin || !Performance.Binding.Surface(Performance.Clip,0,B,Performance.MirrorSample(),Clothing,Contact))
+                Contact=SoleDown?B[Toe[S]].TransformPosition(Sole[S]):
+                    F.TransformPosition(Arrival.Part==TrapSite::Intercept?KickToeLocal[S]:InsideLocal[S]);
             const FVector FootToBall=MeetBall-World.TransformPosition(Contact);
             // Use the top of the ball under the sole. For the instep, allow
             // the ankle to withdraw along the incoming path, preserving height.
@@ -1993,6 +2241,27 @@ void AFootballPlayerActor::SolvePose(TArray<FTransform>& B,const YSim::FSimPlaye
             Goals[S]+=World.InverseTransformVector(Delta);
         }
     }
+    if(Walking && !Recovery && Performance.SharedContact && !Performance.OnCue &&
+       Performance.Contest.Interaction.Guard()>.001f){
+        const auto& Zone=Performance.Contest.Interaction;
+        for(int S=0;S<2;++S){
+            if(Locked[S] || GroundFoot==S)continue;
+            const FVector Offset=World.TransformVector(Goals[S]-B[Foot[S]].GetLocation());
+            const FVector Nose=(B[Toe[S]]*World).TransformPosition(ToeLocal[S])+Offset;
+            const FVector Back=(B[Foot[S]]*World).TransformPosition(HeelLocal[S])+Offset;
+            for(const auto& Guard:Zone.Sides){
+                if(Guard.Kind==PlayerContact::Shape::Low || Guard.Guard<=.01f || Guard.Distance>1.08f)continue;
+                const FVector N(Guard.Normal.X,Guard.Normal.Y,0.);
+                const double Limit=Guard.Distance*50.-Guard.Width*50.-7.12;
+                const double Edge=FMath::Max(FVector::DotProduct(Nose-GetActorLocation(),N),
+                                             FVector::DotProduct(Back-GetActorLocation(),N));
+                const double Lateral=FMath::SmoothStep(.29,.78,FMath::Abs(double(Guard.Side)));
+                const double Frontal=Guard.Front>.1f && !Guard.Parallel?.93:0.;
+                const double Retreat=FMath::Clamp(Edge-Limit,0.,15.5)*FMath::Max(Lateral,Frontal)*Guard.Guard;
+                if(Retreat>.01)Goals[S]-=World.InverseTransformVector(N*Retreat);
+            }
+        }
+    }
     FVector PelvisDelta(Balance.X*.28-Cut*2.2+ContactSign*CatchStep*6.,Balance.Y*.28-Brake*2.,-Load*3.1-Plant*5.3+Sink);
     if(Touching && ContactAmount>.001){
         if(TakingFoot){
@@ -2044,6 +2313,32 @@ void AFootballPlayerActor::SolvePose(TArray<FTransform>& B,const YSim::FSimPlaye
     }else Performance.SupportFlex=0.f;
     const bool FreeShoulder=!Strike && !Keeper && !Recovery && P.SkillTimer<=0.f && !Performance.Throwing &&
         !Performance.Air.Active && !Performance.OnCue;
+    if(FreeShoulder && Performance.SharedContact && !Performance.Trapping){
+        const auto& Contact=Performance.Contest.Interaction;
+        double Yield=0.,Across=0.;
+        FVector BackStep=FVector::ZeroVector;
+        for(const auto& Wing:Contact.Sides){
+            if(!Carry && !Wing.Parallel && Wing.Guard>.05f && Wing.Front>.18f && Wing.Distance<.93f &&
+               Wing.Kind!=PlayerContact::Shape::Low){
+                const FVector N(Wing.Normal.X,Wing.Normal.Y,0.);
+                // In a head-on stop sink into the stance, withdrawing the
+                // centre of mass. Sole anchors continue to own the planted legs.
+                const double Push=FMath::Clamp((.86-Wing.Distance)*24.,.0,6.1)*Wing.Guard;
+                const double Forward=FVector::DotProduct(World.TransformPosition(B[Hip].GetLocation())-GetActorLocation(),N);
+                const double Share=Wing.Rival==Contact.Sides[1].Rival && Wing.Rival==Contact.Sides[0].Rival?.5:1.;
+                BackStep-=N*FMath::Max(0.,Push+FMath::Min(1.,Forward))*Share;
+            }
+            const double Effort=FMath::Min(double(Wing.Guard),Wing.Press+Wing.Impact*.35);
+            const double Relative=FMath::Clamp(Wing.Height*4.,0.,1.);
+            Yield=FMath::Max(Yield,Effort*(1.65+Relative*2.83+Wing.Weight*1.25+Wing.Impact));
+            Across+=Wing.Side*Effort*Wing.Weight*2.3;
+        }
+        // Positive component X points to the player's left. Keep the goals of
+        // both feet where they were while the hips yield to one or two loads.
+        PelvisDelta+=World.InverseTransformVector(BackStep.GetClampedToMaxSize(6.75));
+        PelvisDelta.Z-=Yield;
+        PelvisDelta.X+=FMath::Clamp(Across,-2.,2.);
+    }
     const auto& Marking=Performance.Jostle;
     const double Protect=FreeShoulder?double(Marking.Guard):0.;
     const double Settle=FreeShoulder?double(Marking.Press):0.;
@@ -2144,6 +2439,8 @@ void AFootballPlayerActor::SolvePose(TArray<FTransform>& B,const YSim::FSimPlaye
             Update(Hand);
         }
     }
+    ShapeContest(false);
+    ProtectSoles();
 }
 
 FVector AFootballPlayerActor::ContactNormal(int Side,const FTransform& Transform) const
@@ -2172,9 +2469,40 @@ FVector AFootballPlayerActor::StrikePoint(int Side,int Type) const
     return Type==3 && ActiveMotion!=TEXT("V32Finish") ? DriveLocal[Side]:InsideLocal[Side];
 }
 
+void AFootballPlayerActor::ContactWeights(float* Weights) const
+{
+    static const FName Keys[]={TEXT("MT_ShoulderWidth"),TEXT("MT_ChestDepth"),TEXT("MT_WaistGirth"),
+        TEXT("MT_ThighMuscle"),TEXT("MT_CalfMuscle"),TEXT("MT_ArmMuscle"),
+        TEXT("Cloth_ShortDrive_l"),TEXT("Cloth_ShortDrive_r"),TEXT("Cloth_HipPull_l"),
+        TEXT("Cloth_HipPull_r"),TEXT("Cloth_DampDrape")};
+    for(int32 I=0;I<11;++I){
+        const FName* Key=Face.Channels.Find(Keys[I]);
+        Weights[I]=Key?Athlete->GetMorphTarget(*Key):I<6?BodyFit.Shape[I]:0.f;
+    }
+}
+
+bool AFootballPlayerActor::PresentationContact(FName Take,int32 EventIndex,bool bMirror,FVector& Point,FVector& Outward) const
+{
+    Point=Outward=FVector::ZeroVector;
+    if(!Athlete || Detail<0 || !UseBodyFit())return false;
+    const FFootballClip* C=FPlayerMotionBank::Get().Find(Take);
+    float Weights[11]{};
+    ContactWeights(Weights);
+    if(!Performance.Binding.Surface(C,EventIndex,Athlete->GetComponentSpaceTransforms(),bMirror,
+                                    Weights,Point,&Outward))return false;
+    const FTransform& Transform=Athlete->GetComponentTransform();
+    Point=Transform.TransformPosition(Point);
+    Outward=Transform.TransformVectorNoScale(Outward).GetSafeNormal();
+    return true;
+}
+
 FVector AFootballPlayerActor::PresentationTrapSite(FName Technique,bool Left) const
 {
     if(!Athlete || Detail<0)return GetActorLocation();
+    const bool Actual=Technique==Performance.MotionName && Performance.Trapping && Performance.Clip;
+    FVector Point,Outward;
+    if(PresentationContact(Actual?Performance.Clip->Name:Technique,0,Actual?Performance.MirrorSample():Left,
+                           Point,Outward))return Point;
     const int32 S=Left?0:1;
     if(Technique==TEXT("Chest") || Technique==TEXT("ChestTurn"))
         return Athlete->GetSocketTransform(TEXT("spine_03")).TransformPosition(TrapChest);
@@ -2206,7 +2534,33 @@ float AFootballPlayerActor::PresentationEventSeconds(FName Name,int32 Contact) c
     return C && C->Contacts.IsValidIndex(Contact)?C->Contacts[Contact]/60.f:-1.f;
 }
 
+bool AFootballPlayerActor::PresentationGloveCenters(FVector& LeftCenter,FVector& RightCenter) const
+{
+    LeftCenter=RightCenter=FVector::ZeroVector;
+    if(!Athlete || !Keeper || !UseBodyFit() || Detail<0)return false;
+    const auto* C=FPlayerMotionBank::Get().Find(Performance.MotionName);
+    if(!C || C->Cradle.IsEmpty() || Performance.Frame<C->CradleStart-.001 ||
+       Performance.Frame>C->CradleStart+C->Cradle.Num()-1+.001)return false;
+    const auto& Binding=Performance.Binding;
+    const auto& B=Athlete->GetComponentSpaceTransforms();
+    const auto& WorldTransform=Athlete->GetComponentTransform();
+    FVector Result[2];
+    for(int32 I=0;I<2;++I){
+        FVector Offset;
+        if(!Binding.GloveOffset(C,Performance.Frame,Performance.Mirrored,I,WorldTransform.GetScale3D().Z,
+                                BodyFit.Hand,B,Offset))return false;
+        Result[I]=WorldTransform.TransformPosition(B[Binding.Wrist[I]].GetLocation()+Offset);
+    }
+    LeftCenter=Result[0];RightCenter=Result[1];
+    return true;
+}
+
 bool AFootballPlayerActor::SamplePresentation(FName Name,float Seconds,bool Mirror,bool ApplyRoot)
+{
+    return SampleAuthoredPose(Name,Seconds,Mirror,ApplyRoot,true);
+}
+
+bool AFootballPlayerActor::SampleAuthoredPose(FName Name,float Seconds,bool Mirror,bool ApplyRoot,bool AlignHands,const FPlayerGreetingPose* Greeting)
 {
     const auto& Bank=FPlayerMotionBank::Get();
     const auto* C=Bank.Find(Name);
@@ -2217,7 +2571,7 @@ bool AFootballPlayerActor::SamplePresentation(FName Name,float Seconds,bool Mirr
         Athlete->EmptyOverrideMaterials();
         Athlete->SetSkeletalMeshAsset(Variants[0]);
         Athlete->SetVisibleInRayTracing(true);
-        Athlete->SetMaterial(Athlete->GetMaterialIndex(TEXT("Kit")),Uniform);
+        if(Uniform) Athlete->SetMaterial(Athlete->GetMaterialIndex(TEXT("Kit")),Uniform);
         if(!Performance.Binding.Init(Variants[0]->GetRefSkeleton()))return false;
     }
     if(ActiveMotion!=TEXT("Move_Ready")){
@@ -2230,17 +2584,32 @@ bool AFootballPlayerActor::SamplePresentation(FName Name,float Seconds,bool Mirr
     Performance.MotionName=Name;
     Performance.Frame=Seconds*60.f;
     Performance.Mirrored=Mirror;
-    if(CastReady)Face.Evaluate(Athlete,Performance,0.f,0.f,78.f,85.f,false);
+    if(CastReady && !UseBodyFit())Face.Evaluate(Athlete,Performance,0.f,0.f,78.f,85.f,false);
     if(CastReady)Face.Express(Groom,Seconds,.14f,Performance.MotionName.ToString().StartsWith(TEXT("Cheer"))?.81f:0.f,0.f);
     auto* Mesh=CastChecked<UMatchPoseMesh>(Athlete);
     Mesh->SetRelativeLocation(ApplyRoot ? Mesh->GetRelativeRotation().RotateVector(
-        Sample.Root*Mesh->GetRelativeScale3D()):FVector::ZeroVector);
+        Greeting?Greeting->Root:Sample.Root*Mesh->GetRelativeScale3D()):FVector::ZeroVector);
     Mesh->SetPosition(0,false);
     Mesh->TickAnimation(0,false);
     bool Applied=false;
-    Mesh->Adjust=[&](TArray<FTransform>& B){Applied=Performance.Binding.Apply(Sample,B,true);};
+    Mesh->Adjust=[&](TArray<FTransform>& B){
+        Applied=Performance.Binding.Apply(Sample,B,true);
+        if(!Applied)return;
+        FitSkeleton(B);
+        if(Greeting){Applied=Greeting->Write(Performance.Binding,Mirror,B);return;}
+        if(AlignHands && UseBodyFit())
+            Performance.Binding.FitGround(C,Performance.Frame,Mirror,ApplyRoot,1.,BodyFit,B);
+        if(AlignHands && Keeper && UseBodyFit() && !C->Cradle.IsEmpty())
+            Performance.Binding.FitPresentationCatch(C,Performance.Frame,Mirror,
+                Athlete->GetComponentTransform().GetScale3D().Z,BodyFit.Hand,B);
+    };
     Mesh->RefreshBoneTransforms();
     Mesh->Adjust=nullptr;
+    if(CastReady && UseBodyFit()){
+        const float Speed=C->StrideCM>0.f ? C->StrideCM*.6f/FMath::Max(1,C->Frames-1) : 0.f;
+        Face.Evaluate(Athlete,Performance,Speed,0.f,78.f,85.f,false,&BodyFit);
+        Mesh->PublishBodyShapes();
+    }
     ShowProp(Name,Seconds*60.f);
     return Applied;
 }
@@ -2264,8 +2633,14 @@ bool AFootballPlayerActor::SetPerformanceProfile(FName ProfileId)
 bool AFootballPlayerActor::SetPresentationNumber(int32 Number)
 {
     if(Number < -1 || Number>99)return false;
+    if(Fabric && Number!=NumberOverride && Number>0)
+    {
+        auto* Print=MatchPrint::Make(PrintedName,Number);
+        if (!Print) return false;
+        Fabric->SetTextureParameterValue(TEXT("Lettering"),Print);
+    }
     NumberOverride=Number;
-    if(Uniform)Uniform->SetScalarParameterValue(TEXT("Squad"),Number>=0?Number:FMatchLook::Number(Face.LastId,Face.LastIndex));
+    if(Uniform)Uniform->SetScalarParameterValue(TEXT("Squad"),Number>=0?Number:FMatchLook::PreviewNumber(Face.LastIndex));
     return true;
 }
 
@@ -2273,10 +2648,57 @@ void AFootballPlayerActor::UpdateSurface(float Value)
 {
     if(FMath::Abs(Value-CurrentDampness)<.035f && !(Value==0.f && CurrentDampness>0.f))return;
     CurrentDampness=Value;
+    if(Fabric)Fabric->SetScalarParameterValue(TEXT("Wetness"),Value);
     if(Uniform)Uniform->SetScalarParameterValue(TEXT("Wetness"),Value);
+    if(auto* Material=Face.PortraitFinish.Get())
+        Material->SetScalarParameterValue(TEXT("Wetness"),Value);
     for(auto& Item:LookMaterials)
         if(Item.Value && Item.Key!=TEXT("Eye") && Item.Key!=TEXT("Iris_Brown"))
             Item.Value->SetScalarParameterValue(TEXT("Wetness"),Value);
+}
+
+static FString MatchHairPath(FName Style,bool Far)
+{
+    const FString NewLabel=TEXT("Groom35_")+Style.ToString();
+    const FString Label=!Far && FPackageName::DoesPackageExist(TEXT("/Game/MatchPlayers/Performance/")+NewLabel)?
+        NewLabel:TEXT("Groom34_")+Style.ToString();
+    return FString::Printf(TEXT("/Game/MatchPlayers/Performance/%s.%s"),*Label,*Label);
+}
+
+// Retain only the active look or its likely replacement per actor. No
+// process-wide bench cache. The streamable handle is dropped at EndPlay.
+void AFootballPlayerActor::WarmAppearance(const YSim::FSimPlayerProfile& Profile,int32 Slot)
+{
+    const FName Key=Profile.PortraitKey.empty()?NAME_None:FName(UTF8_TO_TCHAR(Profile.PortraitKey.c_str()));
+    WarmLook(Profile.Id,Slot,Key);
+}
+
+void AFootballPlayerActor::WarmLook(int32 Id,int32 Slot,FName Key)
+{
+    if (!CastReady || (WarmId==Id && Key==WarmRoster)) return;
+    WarmRoster=Key;
+    WarmId=Id;
+    AppearanceWarmup.Reset();
+    const FMatchLook* Look=FMatchLook::Find(Id,Slot,Key);
+    if (!Look) return;
+    TArray<FSoftObjectPath> Paths;
+    if (!Look->Portrait.IsEmpty())
+    {
+        if (!HairCache.FindRef(Look->Name) && FPackageName::DoesPackageExist(Look->Portrait))
+            Paths.Emplace(Look->Portrait+TEXT(".")+Look->Name.ToString());
+    }
+    else if (Look->Hair!=TEXT("Bald") && !Look->Hair.IsNone())
+    {
+        if (!HairCache.FindRef(Look->Hair)) Paths.Emplace(MatchHairPath(Look->Hair,false));
+        if (!HairCache.FindRef(TEXT("DistantCrop"))) Paths.Emplace(MatchHairPath(TEXT("Buzz"),true));
+    }
+    if (Paths.IsEmpty()) return;
+    AppearanceWarmup=UAssetManager::GetStreamableManager().RequestAsyncLoad(Paths);
+#if WITH_EDITOR
+    if (FParse::Param(FCommandLine::Get(),TEXT("Report54")))
+        UE_LOG(LogTemp,Display,TEXT("Warm60 slot=%d id=%d look=%s mesh=%s handle=%d"),
+            Slot,Id,*Look->Name.ToString(),*Paths[0].GetAssetName(),int(AppearanceWarmup.IsValid()));
+#endif
 }
 
 void AFootballPlayerActor::ApplyIdentity(int Id,int Index,bool Changed)
@@ -2285,21 +2707,39 @@ void AFootballPlayerActor::ApplyIdentity(int Id,int Index,bool Changed)
     const bool Fresh=Face.LastId!=Id || Face.LastIndex!=Index;
     if(!Fresh && !Changed)return;
     Face.LastId=Id;Face.LastIndex=Index;
-    if(Uniform)Uniform->SetScalarParameterValue(TEXT("Squad"),NumberOverride>=0?NumberOverride:FMatchLook::Number(Id,Index));
+    if(Uniform)Uniform->SetScalarParameterValue(TEXT("Squad"),NumberOverride>=0?NumberOverride:FMatchLook::PreviewNumber(Index));
     CurrentDampness=-1.f;
     const FName Key=Face.Requested.IsNone()?Face.Roster:Face.Requested;
     const bool WasFitted=Face.Style && !Face.Style->Portrait.IsEmpty();
-    Face.EyeKeys.Reset();
-    if(Groom)Groom->ClearMorphTargets();
-    Face.Style=FMatchLook::Find(Id,Index,Key);
-    if (Face.Requested.IsNone() && Index>=0 && Index<22 && (Performance.Observed || !Face.Roster.IsNone()))
+    const auto* NewStyle=FMatchLook::Find(Id,Index,Key);
+    const bool KeepPortrait=!Fresh && WasFitted && NewStyle==Face.Style && Groom &&
+        Groom->GetSkeletalMeshAsset() && Groom->GetSkeletalMeshAsset()==HairCache.FindRef(NewStyle->Name).Get() &&
+        Groom->IsVisible();
+    if(!KeepPortrait)
+    {
+        Face.EyeKeys.Reset();
+        Face.PortraitFinish.Reset();
+        if(Groom)Groom->ClearMorphTargets();
+    }
+    Face.Style=NewStyle;
+    if (Face.Requested.IsNone() && Index>=0 && Index<22 && (Performance.Observed || !Face.Roster.IsNone() || (AdaptiveBody && BodyFit.ExplicitFrame)))
         Athlete->SetRelativeScale3D(BodyPivot->GetRelativeScale3D());
     else if(Face.Style && !Face.Style->Portrait.IsEmpty())Athlete->SetRelativeScale3D(Face.Style->PreviewSize);
     else if(WasFitted)Athlete->SetRelativeScale3D(BodyPivot->GetRelativeScale3D());
-    if(!Face.Style)return;
+    if(!Face.Style){FitGarment();return;}
     const auto& Look=*Face.Style;
     Athlete->ClearMorphTargets();
-    Face.Bind(Detail==0?Variants[0].Get():nullptr);
+    Face.Bind(Detail==0 || AdaptiveBody?Variants[Detail].Get():nullptr);
+    if(Detail>0 && UseBodyFit()){
+        static const FName Dimensions[]={TEXT("MT_ShoulderWidth"),TEXT("MT_ChestDepth"),TEXT("MT_WaistGirth"),
+            TEXT("MT_ThighMuscle"),TEXT("MT_CalfMuscle"),TEXT("MT_ArmMuscle")};
+        for(int32 I=0;I<6;++I){
+            const float V=(Look.Portrait.IsEmpty() || BodyFit.ExplicitFrame)?BodyFit.Shape[I]:
+                FMath::Lerp(Look.Build[I],BodyFit.Shape[I],.36f);
+            for(auto It=Face.Channels.CreateConstKeyIterator(Dimensions[I]);It;++It)
+                Athlete->SetMorphTarget(It.Value(),V,true);
+        }
+    }
     auto Skin=[&](FName Slot){
         const int32 K=Athlete->GetMaterialIndex(Slot);
         if(K==INDEX_NONE)return;
@@ -2308,7 +2748,8 @@ void AFootballPlayerActor::ApplyIdentity(int Id,int Index,bool Changed)
         else Athlete->SetMaterial(K,Inst);
         if(!Inst)return;
         if(Slot==TEXT("Eye") || Slot==TEXT("Iris_Brown"))Inst->SetVectorParameterValue(TEXT("Iris"),Look.Iris);
-        if(Slot==TEXT("Boot"))Inst->SetVectorParameterValue(TEXT("Upper"),Look.Upper);
+        if(Slot==TEXT("Boot"))Inst->SetVectorParameterValue(TEXT("Upper"),
+            OfficialRole!=INDEX_NONE ? FLinearColor(.012f,.018f,.027f) : Look.Upper);
         if(Slot==TEXT("Hair"))Inst->SetVectorParameterValue(TEXT("HairTone"),Look.HairColour);
         if(Slot==TEXT("Skin") || Slot==TEXT("Complexion"))
             Inst->SetVectorParameterValue(TEXT("SkinTone"),Look.Complexion);
@@ -2328,6 +2769,7 @@ void AFootballPlayerActor::ApplyIdentity(int Id,int Index,bool Changed)
     // Restore the shared head first on every substitution / tier change.
     // Only hide its face, brows and eyes once the entire replacement is loaded.
     Athlete->ShowAllMaterialSections(0);
+    FitGarment();
     if(!Look.Portrait.IsEmpty())
     {
         auto& Mesh=HairCache.FindOrAdd(Look.Name);
@@ -2341,9 +2783,13 @@ void AFootballPlayerActor::ApplyIdentity(int Id,int Index,bool Changed)
                 const int32 I=Athlete->GetMaterialIndex(Slot);
                 if(I!=INDEX_NONE)Athlete->ShowMaterialSection(I,I,false,0);
             }
-            Groom->EmptyOverrideMaterials();
-            Groom->SetSkeletalMeshAsset(Mesh);
-            Face.BindPortrait(Groom);
+            // Changing the body tier requires a new bone map, not a new
+            // portrait mesh, morph lookup or dynamic material instance.
+            if(!KeepPortrait)
+            {
+                Groom->SetSkeletalMeshAsset(Mesh);
+                Face.BindPortrait(Groom);
+            }
             Groom->SetLeaderPoseComponent(Athlete,true,false);
             Groom->SetComponentTickEnabled(false);
             Groom->SetVisibleInRayTracing(Detail==0);
@@ -2359,10 +2805,7 @@ void AFootballPlayerActor::ApplyIdentity(int Id,int Index,bool Changed)
         const bool Far=Detail>1;
         auto& Asset=HairCache.FindOrAdd(Far?FName(TEXT("DistantCrop")):HairId);
         if(!Asset){
-            const FString NewLabel=TEXT("Groom35_")+HairId.ToString();
-            const FString Label=Detail<=1 && FPackageName::DoesPackageExist(TEXT("/Game/MatchPlayers/Performance/")+NewLabel)?
-                NewLabel:TEXT("Groom34_")+HairId.ToString();
-            Asset=LoadObject<USkeletalMesh>(nullptr,*FString::Printf(TEXT("/Game/MatchPlayers/Performance/%s.%s"),*Label,*Label));
+            Asset=LoadObject<USkeletalMesh>(nullptr,*MatchHairPath(HairId,Far));
         }
         if(Asset){
             if(Groom->GetSkeletalMeshAsset()!=Asset){
@@ -2457,6 +2900,13 @@ void AFootballPlayerActor::ShowProp(FName Key,float Time)
             const FVector Centre=FMath::Lerp(Grip,Mouth-Axis*13.3,Seal*Drink);
             HeldItem->SetWorldLocationAndRotation(Centre,FRotationMatrix::MakeFromZ(Up).Rotator());
         }
+    }else if(OfficialRole==0 && (Yellow || Red)){
+        // Grip the bottom edge of the 8.4 x 12.1 cm card. The wrist turns
+        // during the lift; the raised face must stay toward the player.
+        const double Raise=FMath::SmoothStep(129.,179.,PalmCenter.Z-GetActorLocation().Z);
+        const auto Up=FMath::Lerp(Finger,FVector::UpVector,Raise).GetSafeNormal();
+        const auto Grip=PalmCenter+Up*(5.4+3.5*Raise)+Forward*(1.4*Raise);
+        HeldItem->SetWorldLocationAndRotation(Grip,FRotationMatrix::MakeFromZY(Up,Forward).Rotator());
     }else{
         HeldItem->SetWorldLocationAndRotation(PalmCenter+Finger*5.4,
             FRotationMatrix::MakeFromZY(Finger,Forward).Rotator());
@@ -2535,7 +2985,18 @@ void AFootballPlayerActor::UpdateThrow(bool Released,float Dt)
 }
 bool AFootballPlayerActor::PresentationBall(FVector& Position) const
 {
+    if(Keeper && Performance.Clip && (Performance.MotionName==TEXT("Underarm") ||
+        Performance.MotionName==TEXT("KeeperThrow")))return false;
     if(AirVisible){Position=AirBall;return true;}
+    const auto& Contact=Performance.Contest.Interaction.Event;
+    if(Keeper && Contact.Stopped() && Contact.Part==PlayerContact::Role::Receiver &&
+       Contact.Why==PlayerContact::Cause::KeeperChallenge && Performance.MotionName==TEXT("Basket")){
+        FVector GloveL,GloveR;
+        if(PresentationGloveCenters(GloveL,GloveR)){
+            Position=(GloveL+GloveR)*.5;
+            return true;
+        }
+    }
     if(Performance.Corner.Active){
         YSim::Vec3 Shown(float(LiveBall.X*.01),float(LiveBall.Y*.01),float(LiveBall.Z*.01));
         if(Performance.Corner.Present(Shown)){
@@ -2625,3 +3086,5 @@ FVector AFootballPlayerActor::ReviewGlove(int Side) const
     return Athlete->GetSocketTransform(Side==1?TEXT("hand_r"):TEXT("hand_l")).TransformPosition(Palm[Side]);
 }
 #endif
+
+#include "PlayerContactReadback.inl"

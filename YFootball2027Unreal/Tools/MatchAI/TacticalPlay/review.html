@@ -1,0 +1,485 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>自动比赛复盘 · YFootball 2027</title>
+<style>
+* {box-sizing:border-box}
+:root{color-scheme:dark;--base:#091516;--panel:#102124;--tile:#172c2e;--line:#2a4142;--text:#eff7f2;--muted:#a1b8b4;--key:#d8f477;--home:#ff9069;--away:#8acafa}
+body{margin:0;background:linear-gradient(120deg,#112725 0,transparent 40rem),var(--base);font:14px/1.6 -apple-system,BlinkMacSystemFont,"PingFang SC","Microsoft YaHei",sans-serif;color:var(--text);font-variant-numeric:tabular-nums}
+main{max-width:1430px;margin:auto;padding:26px 40px 60px}
+h1,h2,h3,p{margin:0}h1{font-size:clamp(24px,2.7vw,34px);letter-spacing:-.03em;font-weight:690}h2{font-size:22px;margin-bottom:6px}h3{font-size:16px;font-weight:650}
+header,.flex,.score,.controls,.legend,.options{display:flex;align-items:center;gap:12px;flex-wrap:wrap}
+header{justify-content:space-between;margin-bottom:20px}header .brand{color:var(--key);font-size:11px;font-weight:720;letter-spacing:.2em}
+.muted,small{color:var(--muted)}a{color:var(--key);text-decoration:none}a:hover{text-decoration:underline}
+.nav{display:flex;gap:14px}.nav a{padding:9px 0;font-size:13px} .nav a:first-child{color:white}
+.panel{border:1px solid var(--line);border-radius:18px;background:var(--panel);min-width:0;overflow:hidden}
+.stage{display:grid;grid-template-columns:minmax(0,1fr) clamp(294px,26%,360px);gap:18px;align-items:stretch}
+.score{padding:12px 19px 10px;justify-content:space-between;gap:8px;font-size:13px}
+.score strong{font-size:20px;line-height:1.1;letter-spacing:.03em}
+.score .versus{display:flex;align-items:center;gap:13px;font-weight:600}
+.home{color:var(--home)} .away{color:var(--away)} .key{color:var(--key)}
+#clock{letter-spacing:.02em;color:white;font-weight:600}
+#phase{background:var(--tile);padding:3px 10px;border-radius:6px;color:var(--key)}
+.pitch{position:relative;margin:0 10px;background:#0c2322;border-radius:10px;overflow:hidden}
+canvas{display:block;width:100%;aspect-ratio:116/76}
+.legend{font-size:12px;gap:7px 17px;padding:9px 17px 0;color:var(--muted)}.legend .dot{display:inline-block;height:8px;width:8px;border-radius:50%;margin-right:4px}
+.dot.h{background:var(--home)}.dot.a{background:var(--away)}.dot.b{background:white}
+#tip{display:none;position:absolute;pointer-events:none;font-size:12px;background:#091414ed;padding:8px 11px;border-radius:8px;border:1px solid #586c66}
+#tip b{display:block;color:var(--key)}
+.transport{padding:9px 17px 14px}
+input[type=range]{width:100%;margin:0;cursor:pointer;display:block;height:24px;accent-color:var(--key)}
+.scrub{position:relative}.notch{width:2px;height:7px;position:absolute;bottom:-1px;background:var(--home);pointer-events:none}
+button,select{font:inherit;border-radius:9px;color:var(--text);background:var(--tile);border:1px solid var(--line);cursor:pointer;padding:6px 11px;min-height:34px}
+button:hover,select:hover{background:#254044}button:focus-visible,select:focus-visible,input:focus-visible{outline:2px solid var(--key);outline-offset:2px}
+button:disabled{opacity:.4;cursor:default}#play{min-width:77px;background:var(--key);color:#132020;font-weight:680;border-color:transparent}
+.controls{gap:7px;margin-top:11px}.controls button,.controls select{font-size:13px}
+#elapsed{margin-left:auto;color:var(--muted);font-size:12px;white-space:nowrap}
+.options{border-top:1px solid var(--line);padding:10px 17px;gap:7px 16px;color:var(--muted);font-size:12px}
+label{cursor:pointer;white-space:nowrap}input{vertical-align:middle;accent-color:var(--key)}.options span{margin-left:auto}
+.sidebar{display:flex;flex-direction:column}.sidebar .info{padding:15px 17px 16px;border-bottom:1px solid var(--line)}
+#hint{color:#c0d0cc;font-size:13px;line-height:1.67;margin-top:6px}.tag{font-size:12px;display:inline-block;border-radius:6px;background:#213a38;padding:2px 7px;color:var(--key)}
+.tiny{font-size:11px;color:var(--muted)} .sidebar h2{font-size:20px;margin:6px 0 0}
+.signal{padding:14px 17px;border-bottom:1px solid var(--line)}
+.signal .flex{justify-content:space-between;font-size:13px;gap:5px}
+.signal .meter{height:5px;border-radius:3px;background:var(--away);overflow:hidden;margin:7px 0}
+#share{height:100%;background:var(--home)}
+dl{display:grid;grid-template-columns:68px 1fr;gap:5px;margin:10px 0 0;font-size:12px}dt{color:var(--muted)}dd{margin:0;overflow-wrap:anywhere}
+#status{font-size:16px;font-weight:680}#event{color:var(--key)}#clips{overflow:auto;flex:1 1 160px;scrollbar-width:thin;background:#0e1c1f}
+#clips button{border:0;border-radius:0;display:flex;gap:10px;align-items:center;width:100%;text-align:left;min-height:49px;padding:10px 15px;font-size:13px;background:transparent;border-bottom:1px solid #243538}
+#clips button:hover{background:#193133}#clips button[aria-pressed=true]{background:#233931;box-shadow:inset 3px 0 var(--key);color:var(--key)}
+#clips button b{font-weight:550;font-size:12px;color:var(--muted)}#clips button span{margin-left:auto;color:var(--muted);font-size:11px;white-space:nowrap}#clips button[aria-pressed=true] b{color:var(--key)}
+.section-title{padding:11px 17px;font-size:13px;font-weight:670;display:flex;justify-content:space-between}.section-title span{color:var(--muted);font-weight:400}
+#method{font-size:12px;margin:10px 0 20px;line-height:1.7}
+section.data{margin-top:32px;scroll-margin-top:24px}.grid{margin-top:16px;display:grid;gap:16px;grid-template-columns:1fr 1fr}
+.data .panel{padding:19px 21px}.wide{grid-column:1/-1}
+table{font-size:13px;border-collapse:collapse;width:100%;white-space:nowrap;margin:10px 0 0}td,th{text-align:right;padding:8px 6px;border-bottom:1px solid #263d3d}th{font-weight:480;font-size:12px;color:var(--muted)}td:first-child,th:first-child{text-align:left;padding-left:0}
+tr:last-child td{border-bottom:0}td:last-child{color:var(--key)}.table{overflow:auto}.data .muted{font-size:13px;max-width:100ch}
+.data .panel p{margin:9px 0 0;color:var(--muted);font-size:12px}.source{padding-top:19px;margin-top:30px;border-top:1px solid var(--line);font-size:12px}
+.note{font-size:13px;background:#19312e;border:1px solid #2d4b43;border-radius:12px;color:#d3e2db;padding:12px 15px;margin:18px 0}
+@media(max-width:1040px){main{padding:19px}.stage{grid-template-columns:minmax(0,1fr) 284px;gap:10px}.score{padding:10px 13px}.score .versus{gap:8px}.sidebar .info,.signal{padding:13px}#elapsed{margin-left:0}}
+@media(max-width:860px){.stage,.grid{grid-template-columns:1fr}.sidebar{display:grid;grid-template-columns:1fr 1fr}.sidebar .info{border-right:1px solid var(--line)}#clips,.section-title{grid-column:1/-1}#clips{height:214px}.options span{display:none}}
+@media(max-width:560px){main{padding:12px 10px 32px}header{margin-bottom:12px;gap:5px}.nav{gap:18px}h1{font-size:23px}.sidebar{display:block}.score .versus{order:-1;width:100%;justify-content:space-between}#phase{font-size:12px}.pitch{margin:0 3px}.transport,.legend,.options{padding-left:10px;padding-right:10px}.controls{gap:5px}.controls button,.controls select{padding:5px 8px}#play{min-width:59px}.data .panel{padding:15px}.grid{gap:10px}.legend{gap:6px 11px;font-size:11px}#elapsed{width:100%;text-align:right}td,th{padding:7px 4px}}
+#blind{color:var(--key);font-weight:600;padding:6px 12px;font-size:13px}
+.hide-tips .signal,.hide-tips #score,.hide-tips #clock,.hide-tips #phase,.hide-tips #styles,.hide-tips #detail,.hide-tips #notch,.hide-tips label,.hide-tips .legend span:nth-child(n+4){visibility:hidden}
+.hide-tips .signal{display:none}.hide-tips #blind{color:var(--base);background:var(--key)}
+.hide-tips #clips button[aria-pressed=true]{font-weight:bold}
+</style>
+</head>
+<body>
+<main>
+<header>
+<div><div class="brand">YFOOTBALL 2027　 /　 MATCH REVIEW</div><h1>自动比赛复盘</h1></div>
+<nav class="nav"><button id="blind">随看普通回合</button><a href="#replay">比赛回放</a><a href="#results">整场对照</a><a href="#checks">专项检查</a></nav>
+</header>
+<div id="replay" class="stage">
+<div class="panel">
+<div class="score">
+<div class="flex"><span id="clock"></span><span id="phase"></span></div>
+<div class="versus"><span id="home" class="home"></span><strong id="score"></strong><span id="away" class="away"></span></div>
+<span id="height" class="muted"></span>
+</div>
+<div class="pitch"><canvas id="field" aria-label="比赛战术俯视图，含球员位置、足球轨迹和预计落点"></canvas><div id="tip"></div></div>
+<div class="legend"><span><i class="dot h"></i>主队</span><span><i class="dot a"></i>客队</span><span><i class="dot b"></i>球</span><span>◎ 预计触球点</span><span>虚线为无球目标</span></div>
+<div class="transport">
+<div class="scrub"><input type="range" id="scrub" min="0" value="0" step="1" aria-label="比赛时间"><i class="notch" id="notch"></i></div>
+<div class="controls"><button id="play">▶ 播放</button><button id="restart" title="回到片段起点开始播放">从头看</button><button id="prev" title="上一帧" aria-label="上一帧">−1 帧</button><button id="next" title="下一帧" aria-label="下一帧">+1 帧</button><button id="key">关键时刻</button><button id="other" hidden></button><select id="rate" aria-label="播放速度"><option value=".25">0.25 倍</option><option value=".5" selected>0.5 倍</option><option value="1">1 倍</option><option value="2">2 倍</option></select><span id="elapsed"></span></div>
+</div>
+<div class="options">
+<label><input id="paths" type="checkbox" checked>跑动意图</label>
+<label><input id="future" type="checkbox" checked>争抢与落点</label>
+<label><input id="line" type="checkbox">越位参考线</label>
+<label><input id="sight" type="checkbox">接应视野</label>
+<label><input id="trail" type="checkbox" checked>球路</label>
+<label><input id="zoom" type="checkbox">跟球放大</label>
+<span>空格播放　← → 逐帧</span>
+</div></div>
+<aside class="panel sidebar">
+<div class="info"><div class="flex"><span class="tag" id="theme"></span><span class="tiny" id="detail"></span></div><h2 id="title"></h2><p id="hint"></p><p id="styles" class="tiny"></p></div>
+<div class="signal">
+<div class="flex"><span id="status"></span><span class="tiny" id="holder"></span></div>
+<div class="meter"><div id="share"></div></div>
+<div class="flex"><span id="homeShare" class="home"></span><span id="awayShare" class="away"></span></div>
+<dl><dt>最近触球</dt><dd id="last"></dd><dt>场上事件</dt><dd id="event"></dd><dt>主队任务</dt><dd id="homePlan"></dd><dt>客队任务</dt><dd id="awayPlan"></dd></dl>
+</div>
+<div class="section-title">选看回合 <span id="length"></span></div><div id="clips"></div>
+</aside></div>
+<p id="method" class="muted">回放来自自动模拟的实际轨迹，按每秒 60 个模拟步记录。圆点数字对应阵容槽位。横条表示两队当前对下一次控球的相对优势，控球尚未稳定时会随来球和对抗变化。开启接应视野后，扇面表示最近一次观察方向，黄色表示回看。细圈标出最近约三分之一秒观察到的队友，黄圈表示从侧后方看到。扇面半径仅作示意。越位参考线只用于观察，判罚取决于出脚时的位置和随后参与比赛的情况。</p>
+<section class="data" id="results"><h2>同场条件下的变化</h2><p class="muted" id="sample"></p><div id="tables" class="grid"></div></section>
+<section class="data" id="checks"><h2>定位球与专项检查</h2><p class="muted" id="summary"></p><div id="cases" class="grid"></div></section>
+<p class="source muted" id="source"></p>
+</main>
+<script>
+'use strict';
+const model=__MATCH_DATA__;
+const $=id=>document.getElementById(id),fmt=(x,d=1)=>x==null?'—':Number(x).toFixed(d);
+const colors=['#ff9069','#8acafa'],styles=['控球','长传','快速反击','边路','均衡'];
+const phases=['后场组织','推进','前场进攻','反击','就地反抢','回收','阵地防守','争夺球权'];
+const jobs=['保持阵形','接应','反越位','套边','肋部前插','抢前点','抢后点','倒三角','保护身后','逼抢','补位','跟防','接球','拦截','追球','带球','二过一','争第二点','两线间接应'];
+const kinds=['死球','带球','门将持球','地面传递','无人控制','身体对抗','空中球','射门途中','反弹球'];
+const events=['','传球','解围','射门','挑射','头球','掷界外球','开角球','开任意球','主罚点球','触球','控制住球','封堵折射','对脚拼抢','碰到来球','接住射门','扑向侧方','扑救脱手','门将接球','门将击球','击中门框','落地','越过球门线','出界','鸣哨','犯规','越位','碰到裁判','头球卸向身前'];
+const tactical=['基础部署','摆脱压迫','加强保护','创造机会'];
+const actions=['观察','带球','护球','突破','传球','回做','直塞','转移','长传','传中','倒三角','解围','射门'];
+const actor=n=>n<0?'无人':(n<11?'主':'客')+(n%11+1)+' 号';
+const stateNames=['等待开球','比赛中','进球','定位球','中场','终场'];
+const board=n=>String(n).split('').join('-');
+const clips=model.clips, field=$('field'),ctx=field.getContext('2d');
+let clip,index=0,playing=false,cursor=0,last=0,anim=0,focus=-1,recent=[];
+const X=x=>58+x/100,Y=y=>38+y/100;
+function segment(x,y,u,v,color,width=.13,dashes=[]) {
+  ctx.beginPath();ctx.moveTo(x,y);ctx.lineTo(u,v);ctx.strokeStyle=color;
+  ctx.lineWidth=width;ctx.setLineDash(dashes);ctx.stroke();ctx.setLineDash([]);
+}
+function disc(x,y,r,fill=null,stroke=null,width=.1) {
+  ctx.beginPath();ctx.arc(x,y,r,0,2*Math.PI);
+  if(fill){ctx.fillStyle=fill;ctx.fill()}
+  if(stroke){ctx.strokeStyle=stroke;ctx.lineWidth=width;ctx.stroke()}
+}
+function grass() {
+  ctx.fillStyle='#0b2220';ctx.fillRect(0,0,116,76);
+  for(let j=0;j<14;j++){
+    ctx.fillStyle=j%2?'#175342':'#164e3f';
+    ctx.fillRect(5.5+j*7.5,4,7.54,68);
+  }
+  const white='#cdedd4a8';
+  ctx.lineWidth=.18;ctx.strokeStyle=white;
+  ctx.strokeRect(5.5,4,105,68);segment(58,4,58,72,white,.18);
+  disc(58,38,9.15,null,white,.18);disc(58,38,.25,white);
+  for(let end=0;end<2;end++){
+    ctx.save();
+    if(end){ctx.translate(116,0);ctx.scale(-1,1)}
+    ctx.strokeRect(5.5,17.84,16.5,40.32);ctx.strokeRect(5.5,28.84,5.5,18.32);
+    ctx.strokeRect(3.5,34.34,2,7.32);disc(16.5,38,.23,white);
+    for(let i=1;i<7;i++)segment(3.5,34.34+i,5.5,34.34+i,'#a8c5be6b',.07);
+    ctx.strokeStyle=white;ctx.lineWidth=.18;
+    ctx.beginPath();ctx.arc(16.5,38,9.15,-.926,.926);ctx.stroke();
+    ctx.beginPath();ctx.arc(5.5,4,1,0,Math.PI/2);ctx.stroke();
+    ctx.beginPath();ctx.arc(5.5,72,1,-Math.PI/2,0);ctx.stroke();
+    ctx.restore()
+  }
+}
+let blind=false,ordinaryIndex=0,related=null;
+const camera={x:0,y:0,k:1};
+function framing(){
+  const k=$('zoom').checked?(field.clientWidth<580?2.35:1.75):1;
+  // A short trailing average keeps the ball in the crop even when
+  // seeking backwards. The full pitch always has its original bounds.
+  let x=0,y=0,w=0;
+  for(let i=index;i>=Math.max(0,index-15);--i){
+    const a=16-index+i,b=clip.frames[i];
+    x+=X(b[7])*a;y+=Y(b[8])*a;w+=a;
+  }
+  camera.k=k;
+  camera.x=Math.max(0,Math.min(116-116/k,x/w-58/k));
+  camera.y=Math.max(0,Math.min(76-76/k,y/w-38/k));
+}
+function paint(){
+  const f=clip.frames[index], team=f[10]>=0?Math.floor(f[10]/11):f[18]>=0?f[18]:clip.team;
+  const px=Math.min(devicePixelRatio||1,2.3);
+  const width=Math.max(240,Math.round(field.clientWidth*px)),height=Math.round(width*76/116);
+  if(field.width!==width||field.height!==height){field.width=width;field.height=height}
+  framing();
+  const sx=camera.k*width/116,sy=camera.k*height/76;
+  ctx.setTransform(sx,0,0,sy,-camera.x*sx,-camera.y*sy);ctx.lineCap='round';
+  grass();
+  if(!blind&&$('line').checked&&f[2]==1) {
+    const attacking=clip.theme==='前提'?1-clip.team:team;
+    const line=X(f[22][attacking][6]*(attacking?-1:1)*f[6]);
+    if(line>=5.5&&line<=110.5)segment(line,4,line,72,'#ffe46c',.23,[.5,.45]);
+  }
+  if(!blind&&$('line').checked&&clip.theme==='越位'&&f[0]>=clip.anchor.kick&&f[0]<=clip.at){
+    const line=X(100*clip.anchor.line*(clip.team?-1:1)*f[6]);
+    segment(line,4,line,72,'#ff8944',.32);
+  }
+  if(!blind&&$('line').checked&&clip.theme==='挑传'&&f[0]>=clip.at&&f[0]<=clip.at+clip.anchor.delay){
+    const line=X(100*clip.anchor.line*(clip.team?-1:1)*f[6]);
+    segment(line,4,line,72,'#ffab56',.29);
+  }
+  if($('trail').checked) {
+    for(let j=Math.max(1,index-44);j<=index;j++){
+      const last=clip.frames[j-1],next=clip.frames[j];
+      if(Math.hypot(last[7]-next[7],last[8]-next[8])<155)
+        segment(X(last[7]),Y(last[8]),X(next[7]),Y(next[8]),'rgba(248,252,223,'+(.11+.7*(1-(index-j)/45))+')',.23);
+    }
+  }
+  if(!blind&&$('future').checked&&f[2]===1&&f[10]<0) {
+    for(let i=0;i<2;i++){
+      const m=f[22][i], c=m[3];if(c<0||m[9]>350)continue;
+      const spot=f[23][c], x=X(m[7]),y=Y(m[8]);
+      const color=colors[i];ctx.globalAlpha=m[10]?.47:.93;
+      segment(X(spot[0]),Y(spot[1]),x,y,color,.21,[.6,.5]);
+      disc(x,y,i?1.7:1.3,null,color,.19);
+      disc(x,y,.22,color);ctx.globalAlpha=1;
+    }
+  }
+  if(!blind && $('sight').checked && f[2]===1){
+    for(const m of f[22]){
+      const id=m[20];
+      if(id==null||id<0)continue;
+      const q=f[23][id],x=X(q[0]),y=Y(q[1]),angle=m[21]/1000,half=m[22]/1000;
+      ctx.save();
+      ctx.beginPath();ctx.rect(5.5,4,105,68);ctx.clip();
+      const glow=ctx.createRadialGradient(x,y,0,x,y,25);
+      glow.addColorStop(0,m[23]?'rgba(255,217,96,.48)':'rgba(183,240,238,.22)');
+      glow.addColorStop(1,'rgba(240,248,202,0)');
+      ctx.beginPath();ctx.moveTo(x,y);ctx.arc(x,y,25,angle-half,angle+half);ctx.closePath();
+      ctx.fillStyle=glow;ctx.fill();
+      segment(x,y,x+5.5*Math.cos(angle),y+5.5*Math.sin(angle),m[23]?'#ffd35e':'#c8fbf2',.32);
+      ctx.restore();
+      for(let j=0;j<11;j++){
+        const ix=(id<11?0:11)+j, pos=f[23][ix];
+        if(ix===id || pos[10] || !(m[24]&(1<<j)))continue;
+        const checked=m[25]&(1<<j);
+        disc(X(pos[0]),Y(pos[1]),1.86,null,checked?'#ffd666':'#d8fcff91',checked?.28:.12)
+      }
+    }
+  }
+  const highlighted=new Set([2,3,4,5,6,7,9,10,12,16,17]);
+  for(let i=0;i<22;i++){
+    const p=f[23][i];if(p[10])continue;
+    const x=X(p[0]),y=Y(p[1]),color=colors[Math.floor(i/11)];
+    if(blind)continue;
+    if(i!==focus&&(!$('paths').checked||!highlighted.has(p[7])||f[2]!==1))continue;
+    const u=X(p[15]?p[13]:p[5]),v=Y(p[15]?p[14]:p[6]);
+    if(Math.hypot(u-x,v-y)<2.2||p[7]===15||i===f[22][Math.floor(i/11)][3])continue;
+    segment(x,y,u,v,color+(i===focus?'ed':'93'),.13,[.5,.44]);
+    disc(u,v,.39,null,color+'bb',.13);
+  }
+  ctx.textAlign='center';ctx.textBaseline='middle';
+  for(let i=0;i<22;i++){
+    const p=f[23][i];if(p[10])continue;
+    const x=X(p[0]),y=Y(p[1]),color=colors[Math.floor(i/11)];
+    if(!blind&&clip.theme==='斜跑'&&f[0]<=clip.at+95){
+      if(i===clip.anchor.next)disc(x,y,2.57,null,'#ffffff',.20);
+      if(i===clip.anchor.actor)disc(x,y,2.58,null,'#ffda64',.32);
+    }
+    if(!blind&&clip.theme==='挑传'&&i===clip.anchor.to&&f[0]<=clip.at+clip.anchor.delay)
+      disc(x,y,2.48,null,'#ffda64',.23);
+    if(!blind&&clip.theme==='观察'&&i===clip.anchor.actor){
+      disc(x,y,2.62,null,'#ffffff',.21);
+      if(p[15])disc(x,y,2.17,null,'#f8dd75',.32);
+    }
+    if(i===focus||i===f[10])disc(x,y,2.06,null,i===focus?'#fff':'#e6fa89',.25);
+    const a=p[2]/100;
+    segment(x+.99*Math.cos(a),y+.99*Math.sin(a),x+1.72*Math.cos(a),y+1.72*Math.sin(a),color,.42);
+    disc(x,y+.2,1.34,'#0b1c1c82');
+    if(i%11===0){ctx.fillStyle='#182829';ctx.fillRect(x-1.37,y-1.37,2.74,2.74);ctx.strokeStyle=color;ctx.lineWidth=.24;ctx.strokeRect(x-1.3,y-1.3,2.6,2.6)}
+    else disc(x,y,1.31,color,'#153131',.2);
+    ctx.fillStyle=i%11===0?color:'#0d2020';ctx.font='740 1.48px Arial';ctx.fillText(i%11+1,x,y+.035)
+  }
+  const bx=X(f[7]),by=Y(f[8]),bz=Math.min(4,f[9]/100*.52);
+  if(bz>.17)segment(bx,by,bx,by-bz,'#f7faddaf',.12);
+  disc(bx,by,.84,'#00110688');disc(bx,by-bz,.71+Math.min(.38,bz*.11),'white','#1a2b2b',.21);
+  disc(bx,by-bz,.24,'#1d3435');
+}
+function jobLine(f,i) {
+  const p=f[22][i],n=p[3]>=0?p[3]:p[1];
+  if(f[2]!==1)return tactical[p[13]];
+  return phases[p[0]]+' · '+(n>=0?(n%11+1)+' 号'+(p[3]>=0?(p[10]?'追赶':'争抢'):'压迫'):tactical[p[13]]);
+}
+function show(n) {
+  index=Math.max(0,Math.min(clip.frames.length-1,Math.round(n)));
+  const f=clip.frames[index],pad=n=>('0'+n).slice(-2);
+  $('score').textContent=f[4]+' – '+f[5];
+  const sec=Math.floor(f[1]*.6);
+  $('clock').textContent=pad(Math.floor(sec/60))+'′'+pad(sec%60)+'″';
+  $('phase').textContent=stateNames[f[2]];
+  $('height').textContent='球高 '+fmt(f[9]/100,2)+' 米　'+fmt(f[12]*.036,0)+' km/h';
+  $('home').textContent=(f[6]>0?'主队 → ':'← 主队 ')+board(clip.boards[0]);
+  $('away').textContent=board(clip.boards[1])+(f[6]>0?' ← 客队':' 客队 →');
+  $('holder').textContent=f[2]!==1?'暂停比赛':f[10]<0?'无人持球':actor(f[10])+(f[14]?'控稳':'触球');
+  $('status').textContent=f[2]!==1?stateNames[f[2]]:kinds[f[13]]+(f[15]?' · 争夺中':f[14]?' · 已控稳':'');
+  $('share').style.width=(f[2]===1?f[17]:50)+'%';
+  $('homeShare').textContent=f[2]===1?'主队 '+f[17]+'%':'主队 —';
+  $('awayShare').textContent=f[2]===1?'客队 '+(100-f[17])+'%':'客队 —';
+  $('last').textContent=f[11]<0?'—':actor(f[11]);
+  $('event').textContent=recent[index]||'—';
+  $('homePlan').textContent=jobLine(f,0);$('awayPlan').textContent=jobLine(f,1);
+  $('elapsed').textContent=(index+1)+' / '+clip.frames.length+' 帧　'+(f[0]<clip.at?'−':'+')+fmt(Math.abs(f[0]-clip.at)/60,2)+' 秒';
+  $('scrub').value=index;$('prev').disabled=index===0;$('next').disabled=index===clip.frames.length-1;
+  paint()
+}
+function stop(){playing=false;cancelAnimationFrame(anim);$('play').textContent='▶ 播放'}
+function toggle() {
+  if(playing){stop();return}
+  if(index>=clip.frames.length-1)show(0);
+  cursor=index;playing=true;last=performance.now();$('play').textContent='Ⅱ 暂停';
+  anim=requestAnimationFrame(advance)
+}
+function advance(now) {
+  if(!playing)return;
+  cursor+=Math.min(120,Math.max(0,now-last))*.06*Number($('rate').value);last=now;
+  if(Math.floor(cursor)!==index)show(Math.floor(cursor));
+  if(index>=clip.frames.length-1)stop();else anim=requestAnimationFrame(advance);
+}
+function reveal(){
+  blind=false;
+  document.body.classList.remove('hide-tips');
+  $('blind').textContent='随看普通回合';
+}
+function select(i) {
+  reveal();
+  stop();clip=clips[i];focus=-1;$('tip').style.display='none';
+  $('title').textContent=clip.title;$('theme').textContent=clip.theme;
+  $('detail').textContent='场次 '+clip.key+'　关键帧 '+clip.at;
+  $('hint').textContent=clip.hint;
+  $('styles').textContent='主队 '+styles[clip.styles[0]]+'　·　客队 '+styles[clip.styles[1]];
+  $('scrub').max=clip.frames.length-1;
+  $('notch').style.left=(clip.at-clip.start)*100/(clip.frames.length-1)+'%';
+  document.querySelectorAll('#clips button').forEach((b,j)=>b.setAttribute('aria-pressed',j===i));
+  let info='', tick=-80;
+  recent=clip.frames.map((f,j)=>{
+    if(f[25].length){
+      const a=f[25][f[25].length-1];
+      info=actor(a[0])+' '+actions[a[1]];tick=j;
+    }
+    if(f[24].length){
+      const e=f[24][f[24].length-1];
+      info=(e[1]<0?'':actor(e[1])+' ')+(events[e[0]]||'触球')+
+        (e[3]>=0?' · xG '+fmt(e[3]/1000,2):'');tick=j;
+    }
+    return j-tick<=58?info:'';
+  });
+  if(clip.theme==='回看') $('sight').checked=true;
+  if(['挑传','斜跑','前提','越位'].includes(clip.theme)||clip.title==='穿过最后一道防线') $('line').checked=true;
+  related=clip.theme==='回看'?[clip.at-clip.anchor.age,'看回头一刻']:
+    clip.theme==='越位'?[clip.anchor.kick,'看出脚']:
+    clip.theme==='挑传'?[clip.at+clip.anchor.delay,'看首次触球']:null;
+  $('other').hidden=!related;
+  $('other').textContent=related?related[1]:'';
+  $('key').textContent=clip.theme==='回看'?'传球决定':clip.theme==='越位'?'看参与时刻':
+    clip.theme==='挑传'?'看出脚':'关键时刻';
+  show(clip.at-clip.start);
+}
+function jump(n){stop();show(n)}
+const ordinary=clips.flatMap((c,i)=>c.theme==='随抽'?[i]:[]);
+$('blind').hidden=!ordinary.length;
+$('blind').onclick=()=>{
+  if(blind){stop();reveal();paint();return}
+  select(ordinary[ordinaryIndex++%ordinary.length]);
+  blind=true;
+  document.body.classList.add('hide-tips');
+  $('blind').textContent='查看分析';
+  $('rate').value='1';
+  jump(0);toggle()
+};
+$('play').onclick=toggle;
+$('restart').onclick=()=>{jump(0);toggle()};
+$('prev').onclick=()=>jump(index-1);$('next').onclick=()=>jump(index+1);
+$('key').onclick=()=>jump(clip.at-clip.start);
+$('scrub').oninput=e=>jump(+e.target.value);
+$('other').onclick=()=>{if(related)jump(related[0]-clip.start)};
+$('zoom').onchange=()=>{focus=-1;$('tip').style.display='none';paint()};
+['paths','future','line','trail','sight'].forEach(name=>$(name).onchange=paint);
+window.addEventListener('resize',paint);
+document.addEventListener('keydown',e=>{
+  if(e.code==='Escape' && blind){stop();reveal();paint();return}
+  if(e.target.matches('select,input')||e.altKey||e.ctrlKey||e.metaKey)return;
+  if(e.code==='Space' && !e.target.matches('a,button')){e.preventDefault();toggle()}
+  if(['ArrowLeft','ArrowRight'].includes(e.code)){e.preventDefault();jump(index+(e.code==='ArrowRight'?1:-1))}
+});
+field.onpointerleave=()=>{focus=-1;$('tip').style.display='none';paint()};
+field.onpointermove=e=>{
+  if(blind)return;
+  const rect=field.getBoundingClientRect(),x=e.clientX-rect.left,y=e.clientY-rect.top;
+  const f=clip.frames[index];
+  let best=Math.max(11,camera.k*rect.width/55);focus=-1;
+  f[23].forEach((p,i)=>{
+    if(p[10])return;
+    const d=Math.hypot(x-(X(p[0])-camera.x)*camera.k*rect.width/116,
+                       y-(Y(p[1])-camera.y)*camera.k*rect.height/76);
+    if(d<best){best=d;focus=i}
+  });
+  const tip=$('tip');
+  if(focus<0)tip.style.display='none';
+  else {
+    const p=f[23][focus],m=f[22][Math.floor(focus/11)];
+    const duty=focus===m[3]?'追第一点':focus===f[10]?(f[14]?'控稳':'正在处理来球'):
+      focus===m[26]?'接球前斜跑':focus===m[18]?'冲防线身后':focus%11===0?'门将':jobs[p[7]];
+    tip.innerHTML='<b>'+actor(focus)+' · '+duty+'</b>'+fmt(Math.hypot(p[3],p[4])/100)+' 米/秒　体能 '+fmt(p[9]/100,0)+
+      (p[8]<0?'':'<br>关注 '+actor(p[8]));
+    tip.style.display='block';tip.style.left=Math.max(4,Math.min(x+12,rect.width-tip.offsetWidth-4))+'px';
+    tip.style.top=Math.max(4,Math.min(y+12,rect.height-tip.offsetHeight-4))+'px';
+  }
+  paint()
+};
+$('length').textContent=clips.length+' 个片段';
+clips.forEach((v,i)=>{
+  const b=document.createElement('button');b.innerHTML='<b>'+String(i+1).padStart(2,'0')+'</b>'+v.title+'<span>'+v.theme+'</span>';
+  b.onclick=()=>select(i);$('clips').appendChild(b)
+});
+select(0);
+const old=model.before,cur=model.after,ci=model.intervals;
+const percent=x=>x==null?'—':fmt(x,1)+'%';
+function interval(name,unit=''){
+  const r=ci[name];if(!r)return '—';
+  const d=unit?1:2;
+  const signed=n=>(n>0?'+':'')+fmt(n,d);
+  return signed(r.lo)+' ~ '+signed(r.hi)+unit;
+}
+function table(title,cols,rows,note,wide=false){
+  return '<article class="panel'+(wide?' wide':'')+'"><h3>'+title+'</h3><div class="table"><table><thead><tr>'+
+    cols.map(s=>'<th>'+s+'</th>').join('')+'</tr></thead><tbody>'+
+    rows.map(row=>'<tr>'+row.map(v=>'<td>'+v+'</td>').join('')+'</tr>').join('')+
+    '</tbody></table></div><p>'+note+'</p></article>';
+}
+function row(label,field,metric,fn=x=>fmt(x,2),unit=''){
+  return [label,fn(old[field]),fn(cur[field]),interval(metric,unit)]
+}
+$('sample').textContent='新旧版本各 '+cur.matches+' 场，采用 '+model.pairs+' 组主客互换。每组共用阵容、场地、比赛时长、难度和开场随机种子。回放页只列选段，表内统计覆盖全部场次。';
+const heads=['每队每场','原版','本次','变化区间'];
+const chances=[
+  row('进球','goals','goals'),row('射门','shots','shots'),row('射正','on',''),row('预期进球','teamXG',''),
+  row('脚射中 20 米外占比','far','long',percent,' 点'),row('头球攻门','headers',''),
+  row('护球决策','shield',''),row('个人突破决策','takeOn',''),row('身边至少两人时尝试突破','doubleSkill',''),
+  row('角球','corners','corners'),row('越位','offsides','offsides'),row('犯规','fouls','')];
+const movement=[
+  row('传球次数','passes','passes'),row('完成率','accuracy','complete',percent,' 点'),
+  row('直塞接到线后','deep','beyond'),row('身后有两人保护','cover','covered',percent,' 点'),
+  row('抢断成功','tackles',''),row('其中当帧未控住球','openAfter',''),
+  row('途中改派追球人','reassign','reassign'),row('其中快速换回','returns','returns'),
+  row('远端跑位目标快速折返','distant','distant'),
+  row('球权未稳时长占比','loose','',percent),
+  ['转移后控稳',percent(old.widePass.stablePct),percent(cur.widePass.stablePct),interval('diagonalStable',' 点')],
+  ['门将出球后控稳',percent(old.keepers.stablePct),percent(cur.keepers.stablePct),interval('gkStable',' 点')],
+  ['门前丢权',percent(old.keepers.dangerPct),percent(cur.keepers.dangerPct),interval('gkLoss',' 点')]];
+const details=[['斜长转移','widePass'],['地面直塞','throughPass'],['传中','cross'],['倒三角','cutback'],['门将出球','keepers'],['其中门球','goalKick'],['其中活球','liveKeeper'],['界外球','throws'],['角球','corner']].map(([label,name])=>{
+  const p=cur[name];return [label,p.n,percent(p.touchPct),percent(p.stablePct),p.out,p.shots,p.against]
+});
+const quality=cur.quality;
+const assessment=[['预期进球合计',fmt(quality.old.total),fmt(quality.new.total)],
+  ['均方误差',fmt(quality.old.brier,5),fmt(quality.new.brier,5)],
+  ['分组校准误差',fmt(quality.old.calibration,5),fmt(quality.new.calibration,5)]];
+const footnote='区间按互换主客的配对组做 2,000 次重采样，显示变化量的 95% 区间。“点”指百分点，跨过 0 时方向仍有不确定性。未计算的项目用横线表示。';
+$('tables').innerHTML=table('进攻结果',heads,chances,footnote)+
+  table('传递与保护',heads,movement,'本次 '+cur.looseWins+' 次抢断结束时无人持球。两秒内由抢断方先控稳 '+cur.reclaimed+' 次，对方先控稳 '+cur.lostWins+' 次，其余未控稳或进入死球。“快速换回”指中间没有新触球、弹地或死球时，追球任务在 0.20 秒以内从甲改给乙又改回甲。仅统计双方均未持球的连续片段。“线后”指预定接球人在出脚时防线外超过 0.5 米处完成第一次低位接触。保护人数统计前场出球时，落后球至少 5 米、距中轴不到 16 米的外场队员。门前丢权指门将出球后 4 秒内，对方在距球门线 23 米内控稳。')+
+  table('本次比赛的传球去向',['类型','次数','本方先触','本方先控稳','直接出界','本方射门','对方射门'],details,
+  '从出脚跟踪到 4 秒或下一次死球。一次触球可能只是争顶或折射。控稳看期间第一次形成稳定持球的队伍。最后两列统计期间发生射门的传球回合，同一次射门可以处于多次传球的观察窗口中。',true)+
+  table('同一批射门的机会估计',['指标','原公式','本次公式'],assessment,'只用本次版本的 '+quality.n+' 次射门，其中 '+quality.goals+' 次在射门事件链内进球。另有 '+cur.unlinkedGoals+' 个进球没有对应的主动射门，其中计入 '+cur.extraShots+' 次补记射门。原公式按距离重算，两套公式都只看出脚前的信息。误差越小越好，校准误差按每 10% 一档统计。')+
+  table('值得回看的情况',['各批次合计','原版','本次'],[
+    ['作废点球（不计入射门）',old.voids,cur.voids],
+    ['射正、进球与扑救不符的队次',old.creditErrors.length,cur.creditErrors.length],
+    ['门将最后触球后进球',old.alerts[4]||0,cur.alerts[4]||0],
+    ['来球期间发起斜跑','未记录',cur.starts],
+    ['瞄向防线身后的直塞与挑传',old.depthAttempts,cur.depthAttempts],
+    ['其中接应人先在身后触球',old.depthFirst,cur.depthFirst],
+    ['身后挑传',old.lifted,cur.lifted],
+    ['其中接应人先在身后触球',old.liftFirst,cur.liftFirst],
+    ['受压快速传向侧后方',old.quickBack,cur.quickBack],
+    ['其中回看确认过队友','未记录',cur.checkedBack],
+    ['门前对手触球预警',old.alerts[32]||0,cur.alerts[32]||0],
+    ['连续 8 传推进不足 5 米',old.alerts[16]||0,cur.alerts[16]||0],
+    ['静止无人认领达 0.8 秒',old.stills,cur.stills],
+    ['最长无人认领静止时间',fmt(old.longestStill,2)+' 秒',fmt(cur.longestStill,2)+' 秒']],
+    '身后传球统计运动战直塞与挑传，出脚时参考线在对方半场至少 5 米，目标超过该线半米。成功越线触球要求指定队友先在该线外半米以上接球或头球。斜跑按指令起点统计。近身 4 米内有对手、控球不超过 0.3 秒、转角超过 120°、距离超过 10 米且不回给上一名传球人，列为受压快速传向侧后方。远端折返按每队每场统计。离球至少 14 米的跑动者，其移动目标在 0.25 秒内两次大幅反向，且期间控稳方未变。该项衡量指令变化，球员身体受惯性约束。门将触球后失球包括指尖擦碰。门前预警也会记录对手碰球后未能控稳的情况。短时间内球静止可能是队员仍在跑向落点，需结合回放判断。');
+const tests=model.checks;
+$('summary').textContent='另有 '+tests.principles+' 项场景检查和 '+tests.tested+' 次设定初始位置的定位球试验。以下试验与上方自然比赛分别计算。';
+const scenarioNames=['第一组角球','镜像角球','常规任意球','善射球员短距离任意球','远端任意球','间接任意球','点球','掷界外球','门球'];
+const rows=tests.cases.map((p,i)=>[scenarioNames[i],p.n,Object.entries(p.modes).map(([a,n])=>actions[a]+' '+n).join('　'),p.shots,p.goals]);
+$('cases').innerHTML=table('定位球发出后三秒',['起点','次数','首个选择','射门','进球'],rows,
+  '每次只设定开球条件，之后由比赛内核自行推进。三秒内可能有补射，进球数包含补射进球。两组角球轮换攻向和场地两侧。',true);
+$('source').textContent='运行记录来自 YFootball2027 的固定步长比赛内核。这里的射门概率是项目内的启发式估计，尚未使用真实联赛逐脚数据进行校准。所有片段均可离线播放。';
+</script>
+</body>
+</html>

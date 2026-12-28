@@ -613,7 +613,9 @@ TSharedRef<SWidget> YFBuildHubView(const FYFViewCtx& Ctx)
 						+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 8.f)
 						[ SNew(SYFNeoButton).Label(TEXT("注册")).Variant(EYFButtonVariant::Navy).MinHeight(36.f).OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.OpenAuth(true); return FReply::Handled(); })) ]
 						+ SVerticalBox::Slot().AutoHeight()
-						[ SNew(SYFNeoButton).Label(TEXT("重新连接")).HasIcon(true).Icon(EYFIcon::Refresh).Variant(EYFButtonVariant::Cream).MinHeight(34.f).OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.GI->ProbeServerAndRestoreSession(); Ctx.Refresh(); return FReply::Handled(); })) ]
+						[ YFTourButton(Ctx,false) ]
+                        + SVerticalBox::Slot().AutoHeight().Padding(0,8,0,0)
+                        [ SNew(SYFNeoButton).Label(TEXT("重新连接")).HasIcon(true).Icon(EYFIcon::Refresh).Variant(EYFButtonVariant::Cream).MinHeight(34.f).OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.GI->ProbeServerAndRestoreSession(); Ctx.Refresh(); return FReply::Handled(); })) ]
 					]
 				]
 			];
@@ -834,7 +836,11 @@ TSharedRef<SWidget> YFBuildHubView(const FYFViewCtx& Ctx)
 				SNew(SHorizontalBox)
 				+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 8.f, 0.f)
 				[
-					SNew(SYFNeoButton).Label(TEXT("全景观赏")).HasIcon(true).Icon(EYFIcon::Panorama)
+					YFTourButton(Ctx,false)
+                ]
+                + SHorizontalBox::Slot().AutoWidth().Padding(0,0,6,0)
+                [
+                    SNew(SYFNeoButton).Label(TEXT("全景观赏")).HasIcon(true).Icon(EYFIcon::Panorama)
 					.Variant(EYFButtonVariant::Navy).MinHeight(34.f).FontSize(11).ShadowOffset(2.5f)
 					.OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.State->bHubPanoramaMode = true; Ctx.Refresh(); return FReply::Handled(); }))
 				]
@@ -1060,7 +1066,11 @@ TSharedRef<SWidget> YFBuildHubView(const FYFViewCtx& Ctx)
 			SNew(SHorizontalBox)
 			+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 8.f, 0.f)
 			[
-				SNew(SYFNeoButton).Label(TEXT("恢复界面")).HasIcon(true).Icon(EYFIcon::Panorama)
+				YFTourButton(Ctx,false)
+            ]
+            + SHorizontalBox::Slot().AutoWidth().Padding(0,0,8,0)
+            [
+                SNew(SYFNeoButton).Label(TEXT("恢复界面")).HasIcon(true).Icon(EYFIcon::Panorama)
 				.Variant(EYFButtonVariant::Lime).MinHeight(38.f).FontSize(12).ShadowOffset(3.f)
 				.OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.State->bHubPanoramaMode = false; Ctx.Refresh(); return FReply::Handled(); }))
 			]

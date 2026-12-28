@@ -1,3 +1,6 @@
+#include "FiveStarExpression.h"
+#include "Misc/Crc.h"
+#include "Materials/MaterialInstanceDynamic.h"
 // Included by PlayerAppearance.cpp. The regular look rotation stays independent
 // so an unrelated card can never receive a fitted likeness by modulo.
 namespace FiveStar
@@ -36,16 +39,30 @@ struct FBook
         TArray<TSharedPtr<FJsonValue>> All=*Items;
         const TArray<TSharedPtr<FJsonValue>>* Fictional=nullptr;
         if(Root->TryGetArrayField(TEXT("fictional"),Fictional))All.Append(*Fictional);
-        for(const auto& Value:All)
+        // Additional current-season likenesses have no roster slot. Do not
+        // resolve a historical card just because both names are the same.
+        const int32 MainCount=All.Num();
+        const TArray<TSharedPtr<FJsonValue>>* Additional=nullptr;
+        if(Root->TryGetArrayField(TEXT("supplemental"),Additional))All.Append(*Additional);
+        for(int32 Row=0;Row<All.Num();++Row)
         {
-            const auto& Entry=Value->AsObject();
+            const auto& Entry=All[Row]->AsObject();
             if(!Entry)return false;
             const FString Key=Entry->GetStringField(TEXT("id"));
             if(Key.Len()!=5 || (!Key.StartsWith(TEXT("FS")) && !Key.StartsWith(TEXT("FC"))) || !Key.Right(3).IsNumeric())return false;
             FMatchLook Style{};
             Style.Name=FName(*Key);
             if(Looks.Contains(Style.Name))return false;
-            Style.Portrait=Folder+TEXT("/")+Key;
+            // Versions can advance per portrait, without cloning all the
+            // unchanged meshes and textures into every close-up release.
+            FString Edition,Directory=Folder;
+            if(Entry->TryGetStringField(TEXT("portrait_version"),Edition))
+            {
+                if(Edition.Len()!=3 || !FChar::IsDigit(Edition[0]) ||
+                    !FChar::IsDigit(Edition[1]) || !FChar::IsDigit(Edition[2]))return false;
+                Directory=FString(TEXT("/Game/MatchPlayers/FiveStar/V"))+Edition;
+            }
+            Style.Portrait=Directory+TEXT("/")+Key;
             const auto& Shape=Entry->GetArrayField(TEXT("body_shape"));
             const auto& Skin=Entry->GetArrayField(TEXT("skin"));
             const auto& Scale=Entry->GetArrayField(TEXT("scales"));
@@ -68,7 +85,8 @@ struct FBook
             const auto PosKey=Pair(EN,Entry->GetStringField(TEXT("pos")));
             const auto NameKey=Pair(EN,CN);
             if(EN.IsEmpty() || Names.Contains(PosKey) || Names.Contains(NameKey))return false;
-            Names.Add(PosKey,Style.Name);Names.Add(NameKey,Style.Name);
+            Names.Add(PosKey,Style.Name);
+            if(Row<MainCount)Names.Add(NameKey,Style.Name);
             // Older roster rows sometimes omit the Latin name.
             // A bare numeric key is ambiguous across starter and league rosters.
             for(const auto& A:Entry->GetArrayField(TEXT("aliases")))
@@ -80,7 +98,7 @@ struct FBook
             }
             Looks.Add(Style.Name,MoveTemp(Style));
         }
-        UE_LOG(LogTemp,Display,TEXT("FiveStar catalog profiles=%d bindings=%d fictional=%d"),Items->Num(),Aliases.Num()-(All.Num()-Items->Num()),All.Num()-Items->Num());
+        UE_LOG(LogTemp,Display,TEXT("FiveStar catalog profiles=%d bindings=%d fictional=%d supplemental=%d"),Items->Num(),Aliases.Num()-(MainCount-Items->Num()),MainCount-Items->Num(),All.Num()-MainCount);
         return true;
     }
 };
@@ -116,7 +134,12 @@ FName FMatchLook::FromCard(const FFootballPlayerCard& Card)
 void FMatchFace::BindPortrait(USkeletalMeshComponent* Portrait)
 {
     EyeKeys.Reset();
+    PortraitSeed=0;
+    PortraitFinish.Reset();
+    LastTension=FLinearColor(-1.f,-1.f,-1.f,0.f);
     if(!Portrait || !Portrait->GetSkeletalMeshAsset())return;
+    PortraitSeed=FCrc::StrCrc32(*Portrait->GetSkeletalMeshAsset()->GetName());
+    Portrait->EmptyOverrideMaterials();
     Portrait->ClearMorphTargets();
     for(const auto& Key:Portrait->GetSkeletalMeshAsset()->GetMorphTargets())
     {
@@ -125,24 +148,36 @@ void FMatchFace::BindPortrait(USkeletalMeshComponent* Portrait)
         const int32 Start=Name.Find(TEXT("FS_"),ESearchCase::CaseSensitive,ESearchDir::FromEnd);
         if(Start!=INDEX_NONE)EyeKeys.Add(FName(*Name.Mid(Start)),Key->GetFName());
     }
+    if(EyeKeys.Contains(TEXT("FS_Exhale")))
+        PortraitFinish=Portrait->CreateDynamicMaterialInstance(0);
 }
-void FMatchFace::Express(USkeletalMeshComponent* Portrait,float Clock,float Effort,float Smile,float Gaze,bool Showcase) const
+void FMatchFace::Express(USkeletalMeshComponent* Portrait,float Clock,float Effort,float Smile,float Gaze,bool Showcase,float Pitch,float Contact) const
 {
     if(EyeKeys.IsEmpty() || !Portrait || !Style || Style->Portrait.IsEmpty())return;
-    const float Offset=(LastId%13)*.173f;
-    const float Period=3.31f+.163f*(LastId%8);
-    const float Phase=Showcase?Clock-1.12f:FMath::Fmod(FMath::Max(0.f,Clock+Offset),Period);
-    const float Blink=FMath::SmoothStep(0.f,.066f,Phase)*(1.f-FMath::SmoothStep(.102f,.205f,Phase));
-    const float Breath=.5f+.5f*FMath::Sin(Clock*(2.6f+Effort*2.4f)+Offset);
+    const auto Pose=FiveStarMotion::Evaluate(PortraitSeed,Clock,Effort,Smile,Gaze,Pitch,Contact,Showcase);
     const auto Drive=[&](FName Key,float Value){
         if(const FName* Channel=EyeKeys.Find(Key))Portrait->SetMorphTarget(*Channel,FMath::Clamp(Value,0.f,1.f),true);
     };
-    Drive(TEXT("FS_Blink"),Blink);
-    Drive(TEXT("FS_Smile"),Smile);
-    Drive(TEXT("FS_Jaw"),Smile*.35f+Effort*(.11f+.38f*Breath));
-    Drive(TEXT("FS_Brow"),(.04f+Smile*.43f+.08f*Breath)*(1.f-Blink));
-    Drive(TEXT("FS_Focus"),Effort*(1.f-Smile)*(1.f-Blink));
-    Drive(TEXT("FS_Left"),-Gaze);Drive(TEXT("FS_Right"),Gaze);
+    Drive(TEXT("FS_Blink"),Pose.Blink);
+    Drive(TEXT("FS_Smile"),Pose.Smile);
+    Drive(TEXT("FS_Jaw"),Pose.Jaw);
+    Drive(TEXT("FS_Brow"),Pose.Brow);
+    Drive(TEXT("FS_Focus"),Pose.Focus);
+    Drive(TEXT("FS_Left"),Pose.Left);
+    Drive(TEXT("FS_Right"),Pose.Right);
+    Drive(TEXT("FS_Up"),Pose.Up);
+    Drive(TEXT("FS_Down"),Pose.Down);
+    Drive(TEXT("FS_Press"),Pose.Press);
+    Drive(TEXT("FS_Exhale"),Pose.Exhale);
+    if(auto* Material=PortraitFinish.Get())
+    {
+        const FLinearColor Tension(Pose.Brow,Pose.Smile,Pose.Focus,0.f);
+        if(!LastTension.Equals(Tension,.024f))
+        {
+            Material->SetVectorParameterValue(TEXT("FS_Tension"),Tension);
+            LastTension=Tension;
+        }
+    }
     Portrait->UpdateFollowerComponent();
     Portrait->MarkRenderDynamicDataDirty();
 }

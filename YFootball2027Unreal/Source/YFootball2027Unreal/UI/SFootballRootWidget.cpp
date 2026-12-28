@@ -219,6 +219,15 @@ void SFootballRootWidget::Construct(const FArguments& InArgs)
 			else if (CmdDrawer == TEXT("locker")) UIState.SquadDrawer = ESquadDrawerMode::Locker;
 		}
 		if (FParse::Param(FCommandLine::Get(), TEXT("YFCoachModal"))) UIState.bShowCoachModal = true;
+#if WITH_EDITOR
+        if (FParse::Param(FCommandLine::Get(), TEXT("YFShirtPanel")) &&
+            FParse::Param(FCommandLine::Get(), TEXT("YFUseStarterDB")) && GIPtr.IsValid() && GIPtr->StartingXI.Num()==11)
+        {
+            UIState.bShowCoachModal = UIState.bShirtPanel = true;
+            UIState.ShirtSelection=GIPtr->StartingXI[9];
+            UIState.ShirtChoice=GIPtr->ShirtNumber(GIPtr->StartingXI[7]);
+        }
+#endif
 		if (FParse::Param(FCommandLine::Get(), TEXT("YFEditPos"))) UIState.bSquadEditPositions = true;
 		if (FParse::Param(FCommandLine::Get(), TEXT("YFPlayerPopup")))
 		{
@@ -533,7 +542,9 @@ void SFootballRootWidget::Tick(const FGeometry& Geo, const double Now, const flo
 			bPendingRefresh = true;
 		}
 		const bool bLive = (MatchMgrPtr->GetViewMode() == EAppViewMode::Live3DMatch);
-		const bool bDrill = (MatchMgrPtr->GetViewMode() == EAppViewMode::TrainingPenalty || MatchMgrPtr->GetViewMode() == EAppViewMode::TrainingCorner);
+		const bool bTour = MatchMgrPtr->GetViewMode()==EAppViewMode::VenueTour;
+        if(bTour!=bLastWasTour) { bLastWasTour=bTour; bPendingRefresh=true; }
+        const bool bDrill = (MatchMgrPtr->GetViewMode() == EAppViewMode::TrainingPenalty || MatchMgrPtr->GetViewMode() == EAppViewMode::TrainingCorner);
 		const bool bShowResult = bLive && !MatchMgrPtr->WaitingForPeriodPanel();
 		const bool bHT = bShowResult && (MatchMgrPtr->GetSimWorld().Phase == YSim::EMatchPhase::HalfTime);
 		const bool bFT = bShowResult && (MatchMgrPtr->GetSimWorld().Phase == YSim::EMatchPhase::FullTime);
@@ -542,11 +553,21 @@ void SFootballRootWidget::Tick(const FGeometry& Geo, const double Now, const flo
 		if (bLive != bLastWasLiveMatch || bHT != bLastWasHalfTime || bFT != bLastWasFullTime || bPaused != bLastWasPaused || ((bLive && bPaused) || bDrill) && CurRev != LastMatchUIRevision)
 		{
 			bLastWasLiveMatch = bLive;
+            if (bHT && !bLastWasHalfTime && MatchMgrPtr->GetSimWorld().ShootoutDue())
+            {
+                UIState.bShowHalfTimeSquad=false;
+                UIState.SettlementTab=EMatchSettlementTab::Overview;
+            }
 			bLastWasHalfTime = bHT;
 			bLastWasFullTime = bFT;
 #if WITH_EDITOR
             if (bPaused && !bLastWasPaused && FParse::Param(FCommandLine::Get(),TEXT("Views46")))
                 UIState.PauseSubTab=EPauseSubTab::Camera;
+            // Production start tab is unchanged. The single-match capture
+            // opens the data comparison after a full game for the clock audit.
+            if (bFT && FParse::Param(FCommandLine::Get(),TEXT("Report54")) &&
+                !FParse::Param(FCommandLine::Get(),TEXT("Views46")))
+                UIState.SettlementTab=EMatchSettlementTab::Stats;
 #endif
 			bLastWasPaused = bPaused;
 			LastMatchUIRevision = CurRev;
@@ -675,15 +696,24 @@ void SFootballRootWidget::StartMatchFromUI(bool bHumanControl)
 		return;
 	}
 #endif
-	GIPtr->ResolveMatchVenue(GIPtr->ActiveOpponentClubId);
+	if (UIState.CurrentPage != EYFPage::Events)
+    {
+        GIPtr->PendingEventId.Reset();
+        GIPtr->PendingStageId.Reset();
+    }
+    GIPtr->ResolveMatchVenue(GIPtr->ActiveOpponentClubId);
 	MatchMgrPtr->PrepareMatchMetadata(GIPtr->ActiveOpponentClubId);
 	UIState.bExtraTimeIfDraw = false;
+    UIState.bShootoutIfDraw = false;
+    UIState.bExtraTimeSubstitution = false;
+    if (GIPtr->PendingEventId.IsEmpty())
     for (const auto& Cup : GIPtr->UserCupFixtures)
     {
         if (Cup.DayOfSeason != GIPtr->CalendarDayOfSeason) continue;
         const auto& Round=Cup.RoundName;
         UIState.bExtraTimeIfDraw = (Round==TEXT("决赛") || Round==TEXT("Final") ||
             Round.Contains(TEXT("单场淘汰"))) && !Round.Contains(TEXT("首回合"));
+        UIState.bShootoutIfDraw = UIState.bExtraTimeIfDraw;
         break;
     }
     UIState.PreMatchReturnPage = (UIState.CurrentPage == EYFPage::PreMatchLineup) ? EYFPage::Hub : UIState.CurrentPage;
@@ -780,6 +810,8 @@ const FSlateBrush* SFootballRootWidget::GetRemoteBrush(const FString& UrlOrPath)
 
 TSharedRef<SWidget> SFootballRootWidget::BuildRootLayout()
 {
+    if(MatchMgrPtr.IsValid() && MatchMgrPtr->GetViewMode()==EAppViewMode::VenueTour)
+        return YFBuildTourView(MakeCtx());
 	if (MatchMgrPtr.IsValid() && MatchMgrPtr->GetViewMode() == EAppViewMode::Live3DMatch)
 	{
 		return YFBuildLiveMatchHUD(MakeCtx());

@@ -20,6 +20,11 @@ if [ -z "${YF_REPORT:-}" ];then
     esac
 fi
 saved="$HOME/Library/Application Support/Epic/UnrealEngine/5.9/Saved"
+suffix=MatchAI44
+if [[ "${YF_CAPTURE_BOX:-0}" == 1 ]];then
+    suffix="${YF_CAPTURE_SUFFIX:-MatchAI64}"
+    [[ "$suffix" =~ ^MatchAI64[A-Za-z0-9]*$ ]] || { echo "Invalid MatchAI64 output tag"; exit 2; }
+fi
 ue="/Users/Shared/Epic Games/UE_5.9/Engine/Binaries/Mac/UnrealEditor.app/Contents/MacOS/UnrealEditor"
 game=YFootball2027Unreal
 project="$PWD/$game/YFootball2027Unreal.uproject"
@@ -36,14 +41,16 @@ if [ "$action" != audit ];then
     fi
     echo "Saving this run in $out"
     python3 model/studio/pipeline/cn_idle.py
-    mkdir -p "${saved}_MatchAI44/Config/MacEditor"
+    mkdir -p "${saved}_${suffix}/Config/MacEditor"
     settings="Config/MacEditor/GameUserSettings.ini"
-    if [ -f "$saved/$settings" ];then cp "$saved/$settings" "${saved}_MatchAI44/$settings";fi
+    if [ -f "$saved/$settings" ];then cp "$saved/$settings" "${saved}_${suffix}/$settings";fi
     shasum -a 256 "${maps[@]}" >"$out/maps.before"
     shasum -a 256 "$game/Binaries/Mac/libUnrealEditor-YFootball2027Unreal.dylib" >"$out/module.before"
+    extra=()
+    if [[ "${YF_CAPTURE_BOX:-0}" == 1 ]];then extra=(-CaptureBox64);fi
     date -u >"$out/season.begin"
     python3 model/studio/pipeline/cn_idle.py "$ue" "$project" /Game/Maps/L_MainStadium \
-        -game -saveddirsuffix=MatchAI44 -YFUseStarterDB -StadiumSeason -Tactics44 "-Tactics44Minutes=$minutes" -TurfContact -CaptureSkills33 \
+        -game "-saveddirsuffix=$suffix" -YFUseStarterDB -StadiumSeason -Tactics44 "-Tactics44Minutes=$minutes" -TurfContact -CaptureSkills33 ${extra[@]+"${extra[@]}"} \
         -windowed -ResX=1280 -ResY=720 -ForceRes -unattended -nosound -NoVSync -nop4 -nosplash \
         -stdout -FullStdOutLogOutput -ExitAfterCsvProfiling \
         -csvCompression=0 "-csvCaptureFrames=$frames" \
@@ -54,8 +61,8 @@ if [ "$action" != audit ];then
 fi
 shasum -a 256 -c "$out/maps.before" | tee "$out/maps.audit"
 shasum -a 256 -c "$out/module.before" | tee "$out/module.audit"
-grep -Eo 'Tracing Screenshot "(Fixture[0-9]+|LiveSkill[0-9]+|TurfBoots)"' "$out/season.log"|cut -d'"' -f2 |
-while read -r shot;do cp "${saved}_MatchAI44/$shot.png" "$out/season/";done
+grep -Eo 'Tracing Screenshot "(Fixture[0-9]+|LiveSkill[0-9]+|Box64_[0-9]+_[0-9]+|TurfBoots)"' "$out/season.log"|cut -d'"' -f2 |
+while read -r shot;do cp "${saved}_${suffix}/$shot.png" "$out/season/";done
 grep -E 'YFAI44 setup|Totals33|Match25 reactions|Fixture [0-9]+ 90.00' "$out/season.log"
 # Point the existing read-only checker at the isolated CSV folder, without
 # touching game preferences or the shared Saved directory.
@@ -63,7 +70,7 @@ audit=$(mktemp -d)
 trap 'rm -rf "$audit"' EXIT
 parent="$audit/Library/Application Support/Epic/UnrealEngine/5.9"
 mkdir -p "$parent"
-ln -s "${saved}_MatchAI44" "$parent/Saved"
+ln -s "${saved}_${suffix}" "$parent/Saved"
 HOME="$audit" python3 model/studio/tests/check_stadium.py "$out/season.log" >"$out/audit.log"
 if [ -f "$out/summary.json" ];then python3 YFootball2027Unreal/Tools/MatchAI/gallery.py "$out";fi
 

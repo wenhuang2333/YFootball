@@ -1,6 +1,6 @@
 // Observe first impressions without feeding any information back to the solver.
 // One observation per category until either side settles the ball or play stops.
-#include "Fixtures.h"
+#include "ForecastFixture.h"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -37,27 +37,15 @@ struct Record {
 int main(int argc,char** argv){
     assert(argc>=2);
     const auto teams=load(argv[1]);
-    const int clubs[]={100,101,173,109,108,102};
-    const int boards[]={433,4123,4213,4231,4222,442,352,343,532};
     int games=argc>2?std::atoi(argv[2]):108;
     puts("seed,kind,opened,holder,last,edge,signal,call,closed,winner,lastAtCall");
     for(int i=0;i<games;++i){
-        const int seed=821917+i*13649;
-        FSimMatchConfig cfg;
-        cfg.RandomSeed=seed;
-        cfg.RealDurationMinutes=6;
-        cfg.DifficultyTier=(i/3)%7;
-        cfg.Tactics[0].Style=EPlayStyle(i%4);
-        cfg.Tactics[1].Style=EPlayStyle((i/4+1)%4);
         FSimMatchWorld w;
-        start(w,cfg,teams.at({boards[i%9],clubs[i%6]}),
-                    teams.at({boards[(i/9+i+3)%9],clubs[(i%6+3)%6]}));
-        const int weather=(i/9)%3;
-        w.SetSurface(weather==1?.8f:0,weather==2?.7f:0);
+        const int seed=forecastFixture(w,teams,i,argc>3 && std::string(argv[3])=="holdout");
         Record freeBall{seed,"free"},ground{seed,"ground"},duel{seed,"duel"},air{seed,"air"},
                rebound{seed,"rebound"},level{seed,"level"},challenger{seed,"challenger"};
         int tick=0;
-        while(w.Phase!=EMatchPhase::FullTime && ++tick<50000){
+        while(w.Phase!=EMatchPhase::FullTime && ++tick<(w.Config.RealDurationMinutes==10?100000:50000)){
             w.Step(SimFixedDt,{});
             const auto& a=w.GetTacticalState();
             const auto& r=a.Control;
