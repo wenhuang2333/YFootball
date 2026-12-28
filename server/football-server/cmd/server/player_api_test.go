@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http/httptest"
 	"os"
+	"reflect"
 	"testing"
 	"time"
 
@@ -157,6 +158,70 @@ func TestPlayerAuthStateGachaAndEventSettle(t *testing.T) {
 	if er2.FirstClear || !er2.RepeatReward || er2.RewardEur != 3000 {
 		t.Fatalf("unexpected repeat settle: %+v", er2)
 	}
+
+	// The earlier receipt must not start exposing the next game's progress.
+	replay := doJSONReq(r, "POST", "/api/v1/events/ev1/settle", settle, regResp.Token)
+	if replay.Code != 200 || !bytes.Equal(replay.Body.Bytes(), ew1.Body.Bytes()) {
+		t.Fatal("first receipt changed after a second match")
+	}
+
+	// A return from extra time uses the same receipt on retry, but a changed
+	// shoot-out cannot reuse that receipt. Stage goal targets exclude kicks.
+	check := func(key string, forGoals, againstGoals, pf, pa, code int, pass bool) {
+		t.Helper()
+		body := map[string]any{"stage_id": "s1", "goals_for": forGoals, "goals_against": againstGoals, "completed": true, "idempotency_key": key}
+		if pf >= 0 {
+			body["shootout"] = map[string]int{"for": pf, "against": pa}
+		}
+		w := doJSONReq(r, "POST", "/api/v1/events/ev1/settle", body, regResp.Token)
+		var row struct {
+			Passed bool `json:"passed"`
+		}
+		if w.Code != code || (code == 200 && (json.Unmarshal(w.Body.Bytes(), &row) != nil || row.Passed != pass)) {
+			t.Fatalf("settle %s %d %s", key, w.Code, w.Body.String())
+		}
+	}
+	check("draw", 1, 1, -1, 0, 200, false)
+	check("pk", 1, 1, 4, 3, 200, true)
+	check("pk", 1, 1, 4, 3, 200, true)
+	check("pk", 1, 1, 3, 4, 409, false)
+	check("lost", 1, 1, 3, 4, 200, false)
+	check("tie", 1, 1, 3, 3, 400, false)
+	check("impossible", 1, 1, 5, 2, 400, false)
+	check("sudden", 1, 1, 8, 7, 200, true)
+	check("sudden-invalid", 1, 1, 8, 6, 400, false)
+	for _, incomplete := range []map[string]any{
+		{"for": 1}, {"against": 1}, {"for": 4, "against": -1},
+	} {
+		body := map[string]any{"stage_id": "s1", "completed": true, "shootout": incomplete}
+		if w := doJSONReq(r, "POST", "/api/v1/events/ev1/settle", body, regResp.Token); w.Code != 400 {
+			t.Fatalf("accepted malformed shootout %+v", incomplete)
+		}
+	}
+	// Re-open the on-disk fixture with an empty process state.
+	state = State{}
+	load()
+	reopened := doJSONReq(r, "POST", "/api/v1/events/ev1/settle", settle, regResp.Token)
+	var initial, restored H
+	if reopened.Code != 200 || json.Unmarshal(ew1.Body.Bytes(), &initial) != nil ||
+		json.Unmarshal(reopened.Body.Bytes(), &restored) != nil || !reflect.DeepEqual(initial, restored) {
+		t.Fatal("first receipt changed across reload")
+	}
+	// Confirm a prior successful receipt is still available even when
+	// the activity closes between the first POST and the reconnect.
+	state.Items["ev1"].Ended = true
+	check("pk", 1, 1, 4, 3, 200, true)
+	check("late", 1, 1, 4, 3, 409, false)
+	state.Items["ev1"].Ended = false
+	check("not-draw", 1, 2, 4, 3, 400, false)
+	stage := &state.Items["ev1"].Versions[0].Stages[0]
+	stage.Condition = "不败"
+	check("unbeaten", 1, 1, 3, 4, 200, false)
+	stage.Margin = 1
+	check("margin", 1, 1, 4, 3, 200, false)
+	stage.Margin = 0
+	stage.Goals = 2
+	check("goals", 1, 1, 4, 3, 200, false)
 
 	// Logout revokes token
 	doJSONReq(r, "POST", "/api/v1/auth/logout", nil, regResp.Token)

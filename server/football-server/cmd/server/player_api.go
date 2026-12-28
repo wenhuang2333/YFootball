@@ -10,7 +10,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -20,19 +19,19 @@ import (
 )
 
 type PlayerUser struct {
-	Username       string                                `json:"username"`
-	ClubName       string                                `json:"club_name"`
-	LeagueID       string                                `json:"league_id,omitempty"`
-	ClubID         string                                `json:"club_id,omitempty"`
-	ClubLocked     bool                                  `json:"club_locked,omitempty"`
-	PasswordHash   string                                `json:"password_hash"`
-	CreatedAt      time.Time                             `json:"created_at"`
-	Revision       int                                   `json:"revision"`
-	ClubState      map[string]any                        `json:"club_state"`
-	ZonePity       int                                   `json:"zone_pity"`
-	FiveStarPity   int                                   `json:"five_star_pity"`
-	EventProgress  map[string]map[string]*StageProgress  `json:"event_progress"`
-	Receipts       map[string]PlayerReceipt              `json:"receipts"`
+	Username      string                               `json:"username"`
+	ClubName      string                               `json:"club_name"`
+	LeagueID      string                               `json:"league_id,omitempty"`
+	ClubID        string                               `json:"club_id,omitempty"`
+	ClubLocked    bool                                 `json:"club_locked,omitempty"`
+	PasswordHash  string                               `json:"password_hash"`
+	CreatedAt     time.Time                            `json:"created_at"`
+	Revision      int                                  `json:"revision"`
+	ClubState     map[string]any                       `json:"club_state"`
+	ZonePity      int                                  `json:"zone_pity"`
+	FiveStarPity  int                                  `json:"five_star_pity"`
+	EventProgress map[string]map[string]*StageProgress `json:"event_progress"`
+	Receipts      map[string]PlayerReceipt             `json:"receipts"`
 }
 
 type StageProgress struct {
@@ -44,8 +43,8 @@ type StageProgress struct {
 }
 
 type PlayerReceipt struct {
-	Hash   string `json:"hash"`
-	Result H      `json:"result"`
+	Hash   string    `json:"hash"`
+	Result H         `json:"result"`
 	At     time.Time `json:"at"`
 }
 
@@ -55,22 +54,22 @@ type PlayerSession struct {
 }
 
 type SeedCard struct {
-	ID       int      `json:"id"`
-	NameCN   string   `json:"name_cn"`
-	NameEN   string   `json:"name_en"`
-	ClubCN   string   `json:"club_cn"`
-	LeagueCN string   `json:"league_cn"`
-	Pos      string   `json:"pos"`
-	Zone     string   `json:"zone"`
-	Age      int      `json:"age"`
-	HeightCm int      `json:"height_cm"`
-	WeightKg int      `json:"weight_kg"`
-	Foot     string   `json:"foot"`
-	OVR      int      `json:"ovr"`
-	Star     int      `json:"star"`
-	CardFile string   `json:"card_file"`
-	Skills   []string `json:"skills"`
-	AITraits []string `json:"ai_traits"`
+	ID       int            `json:"id"`
+	NameCN   string         `json:"name_cn"`
+	NameEN   string         `json:"name_en"`
+	ClubCN   string         `json:"club_cn"`
+	LeagueCN string         `json:"league_cn"`
+	Pos      string         `json:"pos"`
+	Zone     string         `json:"zone"`
+	Age      int            `json:"age"`
+	HeightCm int            `json:"height_cm"`
+	WeightKg int            `json:"weight_kg"`
+	Foot     string         `json:"foot"`
+	OVR      int            `json:"ovr"`
+	Star     int            `json:"star"`
+	CardFile string         `json:"card_file"`
+	Skills   []string       `json:"skills"`
+	AITraits []string       `json:"ai_traits"`
 	Stats    map[string]int `json:"stats"`
 }
 
@@ -528,6 +527,7 @@ func playerPutState(c *gin.Context) {
 	}
 	// Preserve server-authoritative pity & balance if already initialized once and client sends stale values?
 	// During first bootstrap or club management updates, sync cleanly while updating club_name if valid.
+	reconcileShirtNumbers(p.ClubState)
 	p.ClubState["home_venue"] = homeVenue(u.ClubState)
 	u.ClubState = p.ClubState
 	u.ClubState["initialized"] = true
@@ -975,14 +975,21 @@ func playerGachaPull(c *gin.Context) {
 	c.JSON(http.StatusOK, resp)
 }
 
+// A shoot-out decides the result, never goals scored, margin or clean sheets.
+type eventShootout struct {
+	For     *int `json:"for"`
+	Against *int `json:"against"`
+}
+
 func playerEventSettle(c *gin.Context) {
 	eventID := c.Param("id")
 	var p struct {
-		StageID        string `json:"stage_id"`
-		GoalsFor       int    `json:"goals_for"`
-		GoalsAgainst   int    `json:"goals_against"`
-		Completed      bool   `json:"completed"`
-		IdempotencyKey string `json:"idempotency_key"`
+		StageID        string         `json:"stage_id"`
+		GoalsFor       int            `json:"goals_for"`
+		GoalsAgainst   int            `json:"goals_against"`
+		Shootout       *eventShootout `json:"shootout,omitempty"`
+		Completed      bool           `json:"completed"`
+		IdempotencyKey string         `json:"idempotency_key"`
 	}
 	if err := c.ShouldBindJSON(&p); err != nil || p.StageID == "" {
 		fail(c, 400, "结算请求格式不正确")
@@ -1001,6 +1008,30 @@ func playerEventSettle(c *gin.Context) {
 		return
 	}
 	reqHash := hash("event_settle", eventID, p.StageID, p.GoalsFor, p.GoalsAgainst, p.Completed)
+	if p.GoalsFor < 0 || p.GoalsAgainst < 0 {
+		fail(c, 400, "比分无效")
+		return
+	}
+	won, lost := p.GoalsFor > p.GoalsAgainst, p.GoalsFor < p.GoalsAgainst
+	if pk := p.Shootout; pk != nil {
+		if !p.Completed || p.GoalsFor != p.GoalsAgainst || pk.For == nil || pk.Against == nil {
+			fail(c, 400, "点球决胜需要已完成的平局及双方的点球比分")
+			return
+		}
+		a, b := *pk.For, *pk.Against
+		high, low := a, b
+		if high < low {
+			high, low = low, high
+		}
+		// The series stops as soon as a team is out of reach. After
+		// five kicks each, only one goal can separate the teams.
+		if low < 0 || high == low || high-low > 3 || (high == 5 && high-low > 2) || (high > 5 && high-low != 1) {
+			fail(c, 400, "无效的点球决胜比分")
+			return
+		}
+		won, lost = a > b, a < b
+		reqHash = hash("event_shootout", reqHash, a, b)
+	}
 	if p.IdempotencyKey != "" {
 		if prev, exists := u.Receipts[p.IdempotencyKey]; exists {
 			if prev.Hash != reqHash {
@@ -1061,9 +1092,9 @@ func playerEventSettle(c *gin.Context) {
 	sp.Attempts++
 
 	passed := p.Completed
-	if st.Condition == "获胜" && p.GoalsFor <= p.GoalsAgainst {
+	if st.Condition == "获胜" && !won {
 		passed = false
-	} else if st.Condition == "不败" && p.GoalsFor < p.GoalsAgainst {
+	} else if st.Condition == "不败" && lost {
 		passed = false
 	}
 	if st.Goals > 0 && p.GoalsFor < st.Goals {
@@ -1119,11 +1150,14 @@ func playerEventSettle(c *gin.Context) {
 	u.ClubState = cs
 	u.Revision++
 
-	keys := make([]string, 0, len(evProg))
-	for k := range evProg {
-		keys = append(keys, k)
+	// Keep receipts immutable when later matches mutate the same live stage.
+	// StageProgress contains only value fields.
+	progress := make(map[string]StageProgress, len(evProg))
+	for key, stage := range evProg {
+		if stage != nil {
+			progress[key] = *stage
+		}
 	}
-	sort.Strings(keys)
 
 	resp := H{
 		"ok":             true,
@@ -1135,8 +1169,8 @@ func playerEventSettle(c *gin.Context) {
 		"all_clear":      allNow,
 		"reward_eur":     rewardEur,
 		"balance_eur":    balance,
-		"stage_progress": sp,
-		"event_progress": evProg,
+		"stage_progress": progress[p.StageID],
+		"event_progress": progress,
 		"revision":       u.Revision,
 		"server_now":     now,
 	}
