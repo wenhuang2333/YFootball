@@ -146,7 +146,7 @@ TSharedRef<SWidget> YFBuildPlayerProgressionView(const FYFViewCtx& Ctx)
 
 	const int32 OvrDiff = DraftPreview.OVR - BaselinePreview.OVR;
 	const bool bDirty = (St->ProgDraftBuckets != RealP.AllocBuckets || St->ProgDraftSkillPoints != RealP.SkillPoints);
-	const FSlateBrush* CardBrush = !RealP.ArtUrl.IsEmpty() ? Ctx.GetRemoteBrush(RealP.ArtUrl) : Ctx.GetCardBrush(RealP.CardFile);
+	const FSlateBrush* CardBrush = Ctx.GetCardBrush(RealP.CardFile);
 
 	// ---- TOP IDENTITY BAR (leaves right room for global floating Back + Home buttons) ----
 	TSharedRef<SWidget> HeaderBand = SNew(SYFNeoBox)

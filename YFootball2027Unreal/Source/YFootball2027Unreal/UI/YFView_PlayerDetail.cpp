@@ -132,7 +132,7 @@ TSharedRef<SWidget> YFBuildPlayerDetailView(const FYFViewCtx& Ctx)
 	YFTactics::EnsureCardDefaults(P);
 	const FCoachInfo Coach = GI->GetActiveCoach();
 	const FPlayerMatchStats Shown = St->bDetailHighlightCoach ? YFTactics::GetDisplayStatsWithCoach(P, Coach) : P.Stats;
-	const FSlateBrush* CardBrush = !P.ArtUrl.IsEmpty() ? Ctx.GetRemoteBrush(P.ArtUrl) : Ctx.GetCardBrush(P.CardFile);
+	const FSlateBrush* CardBrush = Ctx.GetCardBrush(P.CardFile);
 
 	// Helper to show top delta relative to card base stats
 	auto D = [](int32 Cur, int32 Base) { return FMath::Max(0, Cur - Base); };

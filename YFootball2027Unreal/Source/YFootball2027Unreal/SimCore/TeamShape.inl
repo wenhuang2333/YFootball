@@ -238,6 +238,7 @@ void FSimMatchWorld::RecordDecision(int Actor, const FBallChoice& Proposed, EDec
 
 void FSimMatchWorld::ResetPlay()
 {
+    DiscardBufferedInput();
     KeeperSafePassStreak = {};
     // Clear stale plans, delayed assist credit and offside snapshots at stoppages.
     const auto Sequence = AI.DecisionSerial;
@@ -288,7 +289,7 @@ void FSimMatchWorld::ResetPlay()
 
 void FSimMatchWorld::BeginReception(FSimPlayer& P, bool Expected)
 {
-    if (Config.bHumanControlsHome && P.Team == 0) return;
+    if (ControlsPlayer() && P.Team == 0) return;
     const auto& A = P.Profile;
     const float Reading = !HistoricalReplay() ? Tactics::Awareness(P) :
         Tactics::Unit((.57f * Tactics::Ability(A.Vision) + .43f * Tactics::Ability(A.FirstTouch)) *
@@ -411,6 +412,7 @@ void FSimMatchWorld::PlanTeams(float Dt)
             (Plan.Receiver >= 0 && Players[Plan.Receiver].Unavailable()))
         {
             Plan.Passer = Plan.Receiver = -1;
+            Plan.Directed=false;
             AI.ShapeIn = 0;
         }
     }

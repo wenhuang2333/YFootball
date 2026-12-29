@@ -228,7 +228,7 @@ FBallChoice FSimMatchWorld::FinalizeDecisionCollector(const FSimPlayer& Actor,
     }
 
     const EPolicyMode Mode = ActivePolicyMode;
-    const bool bIsHumanActor = (Config.bHumanControlsHome && Actor.Team == 0 && Actor.Index == HumanControlledIdx);
+    const bool bIsHumanActor = (ControlsPlayer() && Actor.Team == 0 && Actor.Index == HumanControlledIdx);
     const bool bNeedObs = Config.bTraceDecisions || (Mode != EPolicyMode::Off && !bIsHumanActor);
     FObservationV1 Obs{};
     if (bNeedObs)

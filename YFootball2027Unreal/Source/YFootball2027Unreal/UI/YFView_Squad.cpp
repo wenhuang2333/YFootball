@@ -574,7 +574,7 @@ static TSharedRef<SWidget> BuildPlayerActionModal(const FYFViewCtx& Ctx, bool bP
 	const FString SlotPos = GI->SquadSlots.IsValidIndex(SlotIdx) ? GI->SquadSlots[SlotIdx].Pos : P.Pos;
 	const int32 EffOVR = YFTactics::ComputeEffectiveSlotOVR(P, SlotPos, Coach);
 	const int32 Prof = YFTactics::GetPositionProficiency(P, SlotPos);
-	const FSlateBrush* CardBrush = !P.ArtUrl.IsEmpty() ? Ctx.GetRemoteBrush(P.ArtUrl) : Ctx.GetCardBrush(P.CardFile);
+	const FSlateBrush* CardBrush = Ctx.GetCardBrush(P.CardFile);
 
 	TSharedRef<SVerticalBox> RightPane = SNew(SVerticalBox)
 		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 8.f)
@@ -847,7 +847,7 @@ TSharedRef<SWidget> YFBuildSquadViewEx(const FYFViewCtx& Ctx, bool bPreMatchMode
 
 	const FCoachInfo Coach = GI->GetActiveCoach();
 	const FLineBalanceSummary Bal = GI->GetSquadLineBalance();
-	const FSlateBrush* CrestBrush = Ctx.GetSquadBrush(TEXT("club_crest.png"));
+	const FSlateBrush* CrestBrush = Ctx.GetCrestBrush(GI->UserCrest());
 	const FSlateBrush* CoachBrush = Ctx.GetSquadBrush(Coach.AvatarFile);
 
 	// ---- 1. Left Compact Sidebar (Crest / Coach / Bench / Locker) ----
@@ -947,7 +947,7 @@ TSharedRef<SWidget> YFBuildSquadViewEx(const FYFViewCtx& Ctx, bool bPreMatchMode
 				{
 					const int32 OIdx = DrawerList[PosIdx];
 					const auto& P = GI->OwnedPlayers[OIdx];
-					const FSlateBrush* Brush = !P.ArtUrl.IsEmpty() ? Ctx.GetRemoteBrush(P.ArtUrl) : Ctx.GetCardBrush(P.CardFile);
+					const FSlateBrush* Brush = Ctx.GetCardBrush(P.CardFile);
 					FVector2f UVMin, UVMax;
 					YFGetCardPortraitUV(P.LeagueCN, UVMin, UVMax);
 					Pair->AddSlot().FillWidth(1.f).Padding(3.f)
@@ -1048,7 +1048,7 @@ TSharedRef<SWidget> YFBuildSquadViewEx(const FYFViewCtx& Ctx, bool bPreMatchMode
 		const auto& P = GI->OwnedPlayers[OwnedIdx];
 		const int32 Prof = YFTactics::GetPositionProficiency(P, SlotCfg.Pos);
 		const int32 EffOVR = YFTactics::ComputeEffectiveSlotOVR(P, SlotCfg.Pos, Coach);
-		const FSlateBrush* Brush = !P.ArtUrl.IsEmpty() ? Ctx.GetRemoteBrush(P.ArtUrl) : Ctx.GetCardBrush(P.CardFile);
+		const FSlateBrush* Brush = Ctx.GetCardBrush(P.CardFile);
 		FVector2f UVMin, UVMax;
 		YFGetCardPortraitUV(P.LeagueCN, UVMin, UVMax);
 		const FVector2D Px = NormToPitchPx(SlotCfg.NormX, SlotCfg.NormY);

@@ -5,6 +5,13 @@
 
 namespace YSim
 {
+// Wall time starts only when the interactive break is actually visible.
+inline int BreakTicks(double& Deadline,double Now)
+{
+    if (!Deadline) Deadline=Now+60.;
+    return int(std::ceil(std::clamp(Deadline-Now,0.,60.)*60.));
+}
+
 // Physical board and caption use the same visible seconds. A substitution
 // takes priority. Resume the remaining added-time message after the change,
 // even if the world signal has expired behind a blackout or a replay.

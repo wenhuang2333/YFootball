@@ -33,8 +33,11 @@ private:
 	TSharedPtr<SFootballRootWidget> RootUIWidget;
 	TSharedPtr<SWidget> ViewportWrapper;
 
-	float LoftChargeSec = 0.f;
-    float ShotChargeSec = 0.f;
+	bool bTourCapture=false;
+	float ChargeSec = 0.f;
+    int32 ChargingKey = -1;
+    int32 ChargeOwner = -1;
+    uint32 ChargeEpoch = 0;
     bool bSampleControlsFirst = true;
     bool bBlockShotUntilUp = false;
     bool bBlockLoftUntilUp = false;

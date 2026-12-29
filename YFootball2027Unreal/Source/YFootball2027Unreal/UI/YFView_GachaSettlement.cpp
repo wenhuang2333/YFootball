@@ -214,11 +214,6 @@ static TSharedRef<SWidget> MakeSettlementCard(const FYFViewCtx& Ctx, const FGach
 	const FLinearColor GlowCol = YFGetStarRarityGlowColor(P.Star);
 
 	const FSlateBrush* Portrait = nullptr;
-	if (!P.ArtUrl.IsEmpty())
-	{
-		const FSlateBrush* RB = Ctx.GetRemoteBrush(P.ArtUrl);
-		if (RB && RB != FYFStyle::WhiteBrush()) Portrait = RB;
-	}
 	if (!Portrait && !P.CardFile.IsEmpty())
 	{
 		const FSlateBrush* CB = Ctx.GetCardBrush(P.CardFile);

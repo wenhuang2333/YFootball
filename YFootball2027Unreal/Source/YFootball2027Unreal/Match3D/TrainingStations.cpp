@@ -8,6 +8,14 @@
 
 namespace
 {
+    // At impact the raised toe is ~38 cm forward. Bound lateral reach by
+    // the feet and ball width, not the manager's wider body capsule.
+    constexpr double ToeReach=49., SideReach=27.;
+    bool InFootLane(const FVector& Dir,const FVector& Ball)
+    {
+        return FMath::Abs(FVector::CrossProduct(Dir,Ball).Z)<=SideReach;
+    }
+
     // XY in metres from the local pitch centre. Z is the direction along the drill.
     const FVector Approaches[]={
         {-16.64,-17.14,-93},{-7.45,-20.42,90},{-20.52,-13.52,90},
@@ -60,24 +68,280 @@ bool FTrainingStations::Approach(int32 Station,FVector& Point,float& Yaw) const
 void FTrainingStations::Clear()
 {
     for(auto& Pair:Batches) if(Pair.Value.IsValid()) Pair.Value->DestroyComponent();
+    ShotIndex=INDEX_NONE;
     Batches.Reset();
     Obstacles.Reset();
     for(bool& Active:Placed) Active=false;
 }
 
+void FTrainingStations::Trigger(int32 Station)
+{
+    if (ShotIndex!=INDEX_NONE || (Station!=2 && Station!=3)) return;
+    auto* Balls=Batches.FindRef(TEXT("Ball")).Get();
+    if (!Balls) return;
+    const FVector Aim=Entries[Station]+(Station==3?FVector(323,-316,72):FVector(115,37,0));
+    double Best=180.;
+    for(int32 I=0;I<Balls->GetInstanceCount();++I)
+    {
+        FTransform Pose;
+        if(!Balls->GetInstanceTransform(I,Pose,true)) continue;
+        // Stored balls never participate in foot contacts. A displaced practice
+        // ball is measured at its centre even when its pivot has rotated.
+        FVector At=Pose.GetLocation();
+        for(const auto& O:Obstacles)
+            if(O.Kind==TEXT("Ball") && O.Instance==I) At=O.Base;
+        const double Range=FVector::Dist(At,Aim);
+        if(Range>=Best) continue;
+        LauncherBall=Pose; ShotIndex=I; Best=Range; ShotAge=0.f;
+    }
+    if(ShotIndex!=INDEX_NONE)
+        for(auto& O:Obstacles) if(InFlight(O)) { O.Time=0.f; O.Velocity=FVector::ZeroVector; }
+}
+
+void FTrainingStations::Step(float Dt,const FTourFloor& Floor)
+{
+    AdvanceProps(Dt,Floor);
+    if(ShotIndex==INDEX_NONE) return;
+    auto* Balls=Batches.FindRef(TEXT("Ball")).Get();
+    if(!Balls) {ShotIndex=INDEX_NONE;return;}
+    ShotAge+=Dt;
+    FTransform Pose=LauncherBall;
+    const bool Launch=Pose.GetLocation().Z>Entries[3].Z+45.;
+    const float T=FMath::Clamp(ShotAge/(Launch?.76f:1.04f),0.f,1.f);
+    const float Travel=Launch?T:1.f-FMath::Abs(2.f*T-1.f);
+    if(ShotAge<1.55f)
+    {
+        Pose.AddToTranslation(Launch?FVector(775*T,75*T,283*T*(1-T)+34*T):FVector(35*Travel,822*Travel,0));
+        const FVector Mid=Balls->GetStaticMesh()->GetBoundingBox().GetCenter();
+        const FVector Anchor=Pose.TransformPosition(Mid);
+        Pose.SetRotation(FQuat(Launch?FVector::RightVector:FVector::ForwardVector,Travel*68.f)*Pose.GetRotation());
+        Pose.AddToTranslation(Anchor-Pose.TransformPosition(Mid));
+    }
+    Balls->UpdateInstanceTransform(ShotIndex,Pose,true,true,true);
+    if(ShotAge>=1.55f) ShotIndex=INDEX_NONE;
+}
+
+bool FTrainingStations::FObstacle::Touches(const FVector& P,double Radius) const
+{
+    const FVector D=P-Base;
+    if(FMath::Abs(D.X)+FMath::Abs(D.Y)>420.+Radius) return false;
+    const double X=FMath::Max(0.,FMath::Abs(D.X*Forward.X+D.Y*Forward.Y)-Extent.X);
+    const double Y=FMath::Max(0.,FMath::Abs(D.Y*Forward.X-D.X*Forward.Y)-Extent.Y);
+    return X*X+Y*Y<Radius*Radius;
+}
+
+bool FTrainingStations::InFlight(const FObstacle& O) const
+{
+    return O.Kind==TEXT("Ball") && O.Instance==ShotIndex;
+}
+
 bool FTrainingStations::Blocks(const FVector& P,double Radius,bool Camera) const
 {
-    for(const auto& Item:Obstacles)
+    for(const auto& O:Obstacles)
     {
-        const auto D=P-Item.Base;
-        if(Item.Roof && (!Camera || D.Z < -Radius)) continue;
-        if(Camera && D.Z>Item.Extent.Z+Radius) continue;
-        if(FMath::Abs(D.X)+FMath::Abs(D.Y)>420.+Radius) continue;
-        const double X=FMath::Max(0.,FMath::Abs(D.X*Item.Forward.X+D.Y*Item.Forward.Y)-Item.Extent.X);
-        const double Y=FMath::Max(0.,FMath::Abs(D.Y*Item.Forward.X-D.X*Item.Forward.Y)-Item.Extent.Y);
-        if(X*X+Y*Y<Radius*Radius) return true;
+        if(O.Flat || InFlight(O)) continue;
+        if(O.Roof && (!Camera || P.Z+Radius<O.Base.Z)) continue;
+        if(Camera && P.Z>O.Base.Z+O.Extent.Z+Radius) continue;
+        if(O.Touches(P,Radius)) return true;
     }
     return false;
+}
+
+bool FTrainingStations::UnderRoof(const FVector& P) const
+{
+    for(const auto& O:Obstacles) if(O.Roof && O.Touches(P,34.)) return true;
+    return false;
+}
+
+// Sweep in the intended direction once on takeoff. The whole landing footprint
+// must fit before the next rail, including on a diagonal approach.
+FTourCrossing FTrainingStations::PlanCrossing(const FVector& From,const FVector& Dir,bool Run) const
+{
+    const float Reach=Run?132.f:78.f;
+    int32 Target=INDEX_NONE;
+    float First=0.f;
+    for(float S=0.f;S<Reach+160.f;S+=2.f)
+    {
+        if(Target==INDEX_NONE && S>Reach) return {};
+        const FVector P=From+Dir*S;
+        bool Inside=false;
+        for(int I=0;I<Obstacles.Num();++I)
+        {
+            const auto& O=Obstacles[I];
+            if(O.Flat || InFlight(O) || !O.Touches(P,34.)) continue;
+            if(Target==INDEX_NONE)
+            {
+                if((O.Kind!=TEXT("Hurdle") && O.Kind!=TEXT("Cone")) ||
+                    (O.Time>0.f && O.Response==EImpact::Slide) || O.Extent.Z>36. || FVector::DotProduct(O.Base-From,Dir)<=0.) return {};
+                Target=I;
+                First=S;
+            }
+            if(Target!=I) return {};
+            Inside=true;
+        }
+        if(Target==INDEX_NONE || Inside) continue;
+        const float Plant=FMath::Max(0.f,First-(Run?43.f:22.f));
+        const float Landing=S+8.f;
+        if(Blocks(From+Dir*Landing,35.,false)) return {};
+        return {Target,Plant,Landing-Plant};
+    }
+    return {};
+}
+
+// Predict the swing only. The ball stays put until the actual contact sweep.
+bool FTrainingStations::Anticipate(const FVector& P,const FVector& Dir,float Speed,FTourStrike& Strike) const
+{
+    if(Speed<20.f) return false;
+    double Best=.17;
+    for(const auto& O:Obstacles)
+    {
+        if(O.Response!=EImpact::Roll || InFlight(O) || (O.Time>0.f && O.Time<.23f)) continue;
+        const FVector D=O.Base-P;
+        const FVector Rel=Dir*Speed-O.Velocity;
+        const double V2=Rel.SizeSquared2D();
+        const double Dot=D.X*Rel.X+D.Y*Rel.Y;
+        if(Dot<=0. || V2<1.) continue;
+        const double Disc=Dot*Dot-V2*(D.SizeSquared2D()-ToeReach*ToeReach);
+        if(Disc<0.) continue;
+        const double T=FMath::Max(0.,(Dot-FMath::Sqrt(Disc))/V2);
+        if(T>=Best || !InFootLane(Dir,D-Rel*T)) continue;
+        Best=T;
+        Strike.ToBall=D-Rel*T;
+        Strike.Lead=float(T);
+    }
+    return Best<.17;
+}
+
+// Only real movement gives an impulse. Camera sweeps, route checks and spawn
+// probes must never move equipment or cancel a drill.
+bool FTrainingStations::Contact(const FVector& From,const FVector& To,float Speed,float Lift,int32 Target,FTourStrike* Strike)
+{
+    bool Blocked=false;
+    for(auto& O:Obstacles)
+    {
+        if(InFlight(O)) continue;
+        // The tucked feet are narrower than the standing body capsule. This
+        // exception is restricted to the chosen rail or cone while airborne.
+        const bool Crossing=Lift>0.f && Obstacles.IsValidIndex(Target) && &O==&Obstacles[Target];
+        const bool Ball=O.Response==EImpact::Roll;
+        if(Ball ? FVector::DistSquared2D(To,O.Base)>ToeReach*ToeReach : !O.Touches(To,Crossing?10.:34.)) continue;
+        if(O.Roof)
+        {
+            Blocked|=Lift>12.f;
+            continue;
+        }
+        if(To.Z+Lift>O.Base.Z+O.Extent.Z+1.) continue;
+        const FVector Direction=(To-From).GetSafeNormal2D();
+        // A landing or a returning drill ball can put feet inside a footprint.
+        // Allow an exit without allowing a path through a fixed obstacle.
+        if(O.Touches(From,34.) && FVector::DotProduct(From-O.Base,Direction)>0.) continue;
+        if(Ball)
+        {
+            if(!InFootLane(Direction,O.Base-From)) continue;
+            if((O.Time>0.f && O.Time<.23f) || (Strike && Strike->Hit)) continue;
+            // A second ball under the same swing may be nudged by the shin,
+            // but cannot re-trigger the striking pose or a second full drive.
+            if(Strike && Strike->Recovering && FVector::DistSquared2D(To,O.Base)>25.*25.) continue;
+            if(FVector::DotProduct(Direction*Speed-O.Velocity,O.Base-From)<=0.) continue;
+        }
+        Blocked|=!O.Flat && !(Ball && Strike && Strike->Recovering);
+        if(O.Response==EImpact::Fixed) continue;
+        if(O.Time>0.f && !Ball) continue;
+        const float Strength=FMath::Clamp(Speed/378.f,.32f,1.f);
+        const FVector Normal=(O.Base-From).GetSafeNormal2D();
+        O.Push=(Direction*.68+Normal*.32).GetSafeNormal2D();
+        O.Time=.001f;
+        O.Strength=Strength;
+        if(Ball)
+        {
+            const float Alignment=float(FMath::Clamp(FVector::DotProduct(Normal,Direction),0.,1.));
+            const bool Run=Strike?Strike->Running:Speed>=220.f;
+            const float Power=Run?FMath::Lerp(630.f,890.f,FMath::Clamp(Speed/378.f,0.f,1.f))
+                                 :FMath::Lerp(140.f,260.f,FMath::Clamp(Speed/142.f,0.f,1.f));
+            if(Strike && Strike->Recovering)
+            {
+                O.Velocity=Normal*FMath::Min(120.f,Speed);
+                continue;
+            }
+            O.Velocity=O.Push*(Power*(.73f+.27f*Alignment));
+#if WITH_EDITOR
+            if(FParse::Param(FCommandLine::Get(),TEXT("TourFootwork")))
+                UE_LOG(LogTemp,Display,TEXT("TOUR launch run=%d cm_s=%.1f"),Run,O.Velocity.Size());
+#endif
+            if(Strike)
+            {
+                Strike->Hit=true;
+                Strike->ToBall=O.Base-From;
+                Strike->Lead=0.f;
+            }
+        }
+        if(O.Response==EImpact::Slide) O.Velocity=O.Push*(65.+210.*Strength);
+#if WITH_EDITOR
+        if(FParse::Param(FCommandLine::Get(),TEXT("TourImpacts")))
+            UE_LOG(LogTemp,Display,TEXT("TOUR contact %s %d speed=%.1f"),*O.Kind.ToString(),O.Instance,Speed);
+#endif
+    }
+    return Blocked;
+}
+
+void FTrainingStations::AdvanceProps(float Dt,const FTourFloor& Floor)
+{
+    for(auto& O:Obstacles)
+    {
+        if(O.Time<=0.f || InFlight(O)) continue;
+        auto* Batch=Batches.FindRef(O.Kind).Get();
+        if(!Batch) continue;
+        const bool Ball=O.Response==EImpact::Roll;
+        // Display the contact frame with the toe still at the ball.
+        if(Ball && O.Time==.001f) { O.Time+=.0001f; continue; }
+        const double Radius=FMath::Max(O.Extent.X,O.Extent.Y);
+        O.Time+=Dt;
+        if(!O.Velocity.IsNearlyZero())
+        {
+            const int Count=FMath::Max(1,FMath::CeilToInt(O.Velocity.Size()*Dt/5.));
+            const double Step=Dt/Count;
+            for(int I=0;I<Count;++I)
+            {
+                const FVector D=O.Velocity*Step;
+                FVector Next=O.Base+D;
+                double H;
+                bool Clear=Floor.Height(Next,H) && FMath::Abs(H+O.Offset-O.Base.Z)<5.;
+                for(int J=0;Clear && J<NumStations;++J)
+                    if(Placed[J] && FVector::Dist2D(Next,Entries[J])<Radius+48.) Clear=false;
+                for(const auto& Other:Obstacles)
+                {
+                    if(!Clear) break;
+                    if(&Other==&O || Other.Roof || Other.Flat || InFlight(Other)) continue;
+                    if(Other.Touches(Next,Radius) && FVector::DotProduct(D,Other.Base-O.Base)>0.) Clear=false;
+                }
+                if(!Clear)
+                {
+                    O.Velocity*=Ball?-.32:0.;
+                    break;
+                }
+                Next.Z=H+O.Offset;
+                O.Rest.AddToTranslation(Next-O.Base);
+                O.Base=Next;
+                if(Ball)
+                {
+                    // The mesh pivot is on the turf, not at the ball centre.
+                    const FVector Centre=O.Rest.TransformPosition(O.LocalCentre);
+                    O.Rest.SetRotation((FQuat(FVector::CrossProduct(FVector::UpVector,D).GetSafeNormal(),D.Size()/Radius)*O.Rest.GetRotation()).GetNormalized());
+                    O.Rest.AddToTranslation(Centre-O.Rest.TransformPosition(O.LocalCentre));
+                }
+                O.Velocity*=FMath::Exp(-(Ball?1.65:7.5)*Step);
+                if(O.Velocity.SizeSquared()<36.) { O.Velocity=FVector::ZeroVector; break; }
+            }
+        }
+        FTransform Pose=O.Rest;
+        if(!Ball && O.Time<.78f)
+        {
+            const float Angle=(O.Response==EImpact::Spring?.24f:.36f)*O.Strength*FMath::Exp(-5.8f*O.Time)*FMath::Sin(O.Time*19.f);
+            Pose.SetRotation(FQuat(FVector::CrossProduct(FVector::UpVector,O.Push),Angle)*Pose.GetRotation());
+        }
+        else if(O.Velocity.IsNearlyZero()) O.Time=0.f;
+        Batch->UpdateInstanceTransform(O.Instance,Pose,true,true,true);
+    }
 }
 
 void FTrainingStations::Arrange(AActor& Owner,const FTourFloor& Floor,const FVector& Centre,const FTourPlace& Place)
@@ -155,7 +419,8 @@ void FTrainingStations::Arrange(AActor& Owner,const FTourFloor& Floor,const FVec
                 Floor.Height(P,P.Z);
                 P.Z+=Item.Lift;
                 const auto& Rot=Item.Rotation;
-                Transforms.FindOrAdd(Item.Batch).Emplace(Rot,P);
+                const int32 Instance=Transforms.FindOrAdd(Item.Batch).Emplace(Rot,P);
+                const bool Flat=Item.Id==TEXT("Disc") || Item.Id==TEXT("Hoop") || Item.Id==TEXT("Roller");
                 if(Item.Id==TEXT("Shelter"))
                 {
                     auto Piece=[&](FVector Base,FVector Extent,bool Roof=false)
@@ -166,12 +431,27 @@ void FTrainingStations::Arrange(AActor& Owner,const FTourFloor& Floor,const FVec
                     Piece({0,-119.,0},{232.,4.,224.});
                     Piece({0,0,204.},{238.,124.,97.},true);
                 }
-                else if(Item.Solid)
+                else if(Item.Solid || Flat)
                 {
                     const FBox Box=Item.Batch->GetStaticMesh()->GetBoundingBox();
                     const FVector Mid=Box.GetCenter();
                     const FVector Half=Box.GetExtent();
-                    Obstacles.Add({P+Rot.RotateVector(FVector(Mid.X,Mid.Y,0)),Rot.Vector(),{Half.X,Half.Y,Box.Max.Z}});
+                    auto& O=Obstacles.AddDefaulted_GetRef();
+                    O.Base=P+Rot.RotateVector(FVector(Mid.X,Mid.Y,0));
+                    O.Forward=Rot.Vector();
+                    O.Extent={Half.X,Half.Y,Box.Max.Z};
+                    O.Kind=Item.Id;
+                    O.Instance=Instance;
+                    O.Rest=FTransform(Rot,P);
+                    O.LocalCentre=Mid;
+                    O.Flat=Flat;
+                    O.Offset=Item.Lift;
+                    if(Item.Id==TEXT("Ball")) O.Response=EImpact::Roll;
+                    else if(Flat || Item.Id==TEXT("Cone") || Item.Id==TEXT("Bottles") || Item.Id==TEXT("Duffel"))
+                        O.Response=EImpact::Slide;
+                    else if(Item.Id==TEXT("Pole") || Item.Id==TEXT("Dummy") || Item.Id==TEXT("Shield") ||
+                            Item.Id==TEXT("Hurdle") || Item.Id==TEXT("Gate") || Item.Id==TEXT("Rebound"))
+                        O.Response=EImpact::Spring;
                 }
                 ++Count;
             }
@@ -289,6 +569,33 @@ void FTrainingStations::Arrange(AActor& Owner,const FTourFloor& Floor,const FVec
 }
 
 #if WITH_EDITOR
+bool FTrainingStations::AuditContacts(const FTourFloor& Floor)
+{
+    for(const FName Kind:{FName(TEXT("Ball")),FName(TEXT("Cone")),FName(TEXT("Pole")),FName(TEXT("Bench"))})
+    {
+        const auto* O=Obstacles.FindByPredicate([&](const FObstacle& Item){return Item.Kind==Kind;});
+        if(!O) return false;
+        const FVector Pos=O->Base;
+        const FVector Near=Pos-FVector(0,O->Extent.Y+33.,0);
+        if(!Contact(Near-FVector(0,4,0),Near,378.f,0.f)) return false;
+        for(int I=0;I<6;++I) Step(1.f/60.f,Floor);
+        FTransform Current;
+        auto* Batch=Batches.FindRef(Kind).Get();
+        if(!Batch || !Batch->GetInstanceTransform(O->Instance,Current,true)) return false;
+        const double Travel=FVector::Dist2D(Pos,O->Base);
+        if(O->Response==EImpact::Fixed && !Current.Equals(O->Rest,.02)) return false;
+        if(O->Response==EImpact::Spring && Current.GetRotation().Equals(O->Rest.GetRotation(),.005)) return false;
+        if(O->Response==EImpact::Slide || O->Response==EImpact::Roll)
+        {
+            if(Travel<4. || FVector::Dist2D(Current.TransformPosition(O->LocalCentre),O->Base)>1.) return false;
+        }
+        for(int I=0;I<180;++I) Step(1.f/60.f,Floor);
+        if(O->Time!=0.f || !Batch->GetInstanceTransform(O->Instance,Current,true) || !Current.Equals(O->Rest,.02)) return false;
+        UE_LOG(LogTemp,Display,TEXT("TOUR checked contact %s travel_cm=%.1f"),*Kind.ToString(),Travel);
+    }
+    return true;
+}
+
 bool FTrainingStations::Audit(const FTourFloor& Floor,const TCHAR* Venue) const
 {
     int32 N=0;
@@ -309,7 +616,7 @@ bool FTrainingStations::Audit(const FTourFloor& Floor,const TCHAR* Venue) const
         {
             if(Blocks(O.Base-FVector(0,0,25),12.,true) || !Blocks(O.Base,12.,true)) return false;
         }
-        else if(!Blocks(O.Base,34.,false)) return false;
+        else if(!O.Flat && !Blocks(O.Base,34.,false)) return false;
         ++Checked;
     }
     UE_LOG(LogTemp,Display,TEXT("TRAINING checked %s stations=%d instances=%d blockers=%d"),Venue,NumStations,N,Checked);

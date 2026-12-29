@@ -20,18 +20,36 @@ public class YFootball2027Unreal : ModuleRules
 			"JsonUtilities",
 			"HTTP",
 			"ImageWrapper",
+            "ImageCore",
 			"ProceduralMeshComponent"
 		});
 
 		PrivateDependencyModuleNames.AddRange(new string[] {
+			"AssetRegistry",
 			"RenderCore",
 			"RHI"
 		});
+
+        // Stage once for a shipped client. The editor reads the original library.
+        if (Target.Type == TargetType.Game || Target.Type == TargetType.Client)
+        {
+            string Project = System.IO.Path.GetFullPath(System.IO.Path.Combine(ModuleDirectory, "../.."));
+            string Index = System.IO.Path.Combine(Project, "Content/Data/card_art.tsv");
+            ExternalDependencies.Add(Index);
+            foreach (string Row in System.IO.File.ReadLines(Index))
+            {
+                string[] Fields = Row.Split('\t');
+                string Source = System.IO.Path.GetFullPath(System.IO.Path.Combine(Project, "../card", Fields[2]));
+                RuntimeDependencies.Add("$(ProjectDir)/Content/CardArt/" + Fields[0] + System.IO.Path.GetExtension(Source),
+                    Source, StagedFileType.UFS);
+            }
+        }
 
         bool WithStadiumSpeech = Target.Type != TargetType.Server &&
             (Target.Platform == UnrealTargetPlatform.Mac || Target.Platform == UnrealTargetPlatform.Win64 ||
              Target.Platform == UnrealTargetPlatform.IOS || Target.Platform == UnrealTargetPlatform.Android ||
              Target.Platform == UnrealTargetPlatform.Linux);
+        if (Target.Platform == UnrealTargetPlatform.Mac) PublicFrameworks.Add("AVFAudio");
         if (WithStadiumSpeech) PrivateDependencyModuleNames.Add("TextToSpeech");
         PrivateDefinitions.Add("YF_STADIUM_SPEECH=" + (WithStadiumSpeech ? "1" : "0"));
 

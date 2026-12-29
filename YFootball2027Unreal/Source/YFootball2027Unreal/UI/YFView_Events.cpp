@@ -42,10 +42,11 @@ TSharedRef<SWidget> YFBuildEventsView(const FYFViewCtx& Ctx)
 	FYFUIState* St = Ctx.State;
 	if (!GI || !St) return SNullWidget::NullWidget;
 
-	TSharedRef<SHorizontalBox> TabRow = SNew(SHorizontalBox)
+	if (GI->IsLocalCareer()) St->EventsTab=1;
+    TSharedRef<SHorizontalBox> TabRow = SNew(SHorizontalBox)
 		+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 8.f, 0.f)
 		[
-			SNew(SYFNeoButton).Label(FString::Printf(TEXT("限时活动 %d"), GI->ServerEvents.Num())).Active(St->EventsTab == 0).MinHeight(32.f)
+			SNew(SYFNeoButton).Visibility(GI->IsOnline()?EVisibility::Visible:EVisibility::Collapsed).Label(FString::Printf(TEXT("限时活动 %d"), GI->ServerEvents.Num())).Active(St->EventsTab == 0).MinHeight(32.f)
 			.OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.State->EventsTab = 0; Ctx.GI->RefreshServerEvents(); Ctx.Refresh(); return FReply::Handled(); }))
 		]
 		+ SHorizontalBox::Slot().AutoWidth()
@@ -56,7 +57,7 @@ TSharedRef<SWidget> YFBuildEventsView(const FYFViewCtx& Ctx)
 		+ SHorizontalBox::Slot().FillWidth(1.f) [ SNew(STextBlock).Text(FText::FromString(GI->EventSyncStatus)).Justification(ETextJustify::Center).Font(FYFStyle::Font(11)).ColorAndOpacity(FYFStyle::Ink()) ]
         + SHorizontalBox::Slot().AutoWidth()
         [
-            SNew(SYFNeoButton).HasIcon(true).Icon(EYFIcon::Refresh).Label(TEXT("刷新活动")).Variant(EYFButtonVariant::Navy).MinHeight(32.f)
+            SNew(SYFNeoButton).Visibility(GI->IsOnline()?EVisibility::Visible:EVisibility::Collapsed).HasIcon(true).Icon(EYFIcon::Refresh).Label(TEXT("刷新活动")).Variant(EYFButtonVariant::Navy).MinHeight(32.f)
 			.OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.GI->RetryEventResults(); Ctx.GI->RefreshServerEvents(); Ctx.Refresh(); return FReply::Handled(); }))
 		];
 

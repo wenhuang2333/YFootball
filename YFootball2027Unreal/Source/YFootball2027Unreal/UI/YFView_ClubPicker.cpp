@@ -7,7 +7,9 @@
 #include "Widgets/Layout/SBorder.h"
 #include "Widgets/Layout/SBox.h"
 #include "Widgets/Layout/SScrollBox.h"
-#include "Widgets/Layout/SUniformGridPanel.h"
+#include "Data/FootballVenues.h"
+#include "Widgets/Input/SEditableTextBox.h"
+#include "Widgets/Layout/SWrapBox.h"
 #include "Widgets/Text/STextBlock.h"
 
 static FString CompBadgeCN(const FString& Code)
@@ -68,10 +70,16 @@ TSharedRef<SWidget> YFBuildClubPickerModal(const FYFViewCtx& Ctx)
 	{
 		if (C.TeamId == St->PickerClubId) { SelectedClub = &C; break; }
 	}
-	if (!SelectedClub && Clubs.Num() > 0)
-	{
-		SelectedClub = &Clubs[0];
-	}
+	const FString Locked=SelectedClub ? YFVenues::Locked(FCString::Atoi(*SelectedClub->TeamId)) : FString();
+    auto Grounds=SNew(SWrapBox).UseAllottedSize(true);
+    if (SelectedClub)
+    {
+        Grounds->AddSlot().Padding(4,6)[SNew(STextBlock).Text(FText::FromString(Locked.IsEmpty()?TEXT("② 选择主场"):TEXT("② 专属主场 · 已锁定"))).Font(FYFStyle::Font(13,true)).ColorAndOpacity(FYFStyle::Navy())];
+        Grounds->AddSlot().Padding(3,2)[SNew(SYFNeoButton).Label(St->RegisterVenue.IsEmpty()?FString(TEXT("展开世界地图")):
+            YFVenues::Get(St->RegisterVenue).Label+TEXT(" · 查看地图")).FontSize(11).MinHeight(34)
+            .Variant(EYFButtonVariant::Navy)
+            .OnClicked(FOnClicked::CreateLambda([Ctx]{YFOpenWorld(Ctx);return FReply::Handled();}))];
+    }
 
 	// Step 1: League Tabs
 	TSharedRef<SHorizontalBox> LeagueBar = SNew(SHorizontalBox);
@@ -87,7 +95,7 @@ TSharedRef<SWidget> YFBuildClubPickerModal(const FYFViewCtx& Ctx)
 			.OnClicked(FOnClicked::CreateLambda([Ctx, LIdCopy]()
 			{
 				Ctx.State->PickerLeagueId = LIdCopy;
-				Ctx.State->PickerClubId.Reset();
+				Ctx.State->PickerClubId.Reset(); Ctx.State->ClubSearch.Reset();
 				Ctx.Refresh();
 				return FReply::Handled();
 			}))
@@ -136,8 +144,7 @@ TSharedRef<SWidget> YFBuildClubPickerModal(const FYFViewCtx& Ctx)
 			CurLeague.ACLEliteSpots, CurLeague.ACL2Spots, CurLeague.AutoRel);
 	}
 
-	// Step 2: Enlarged 3-column Club Grid (with scrolling)
-	TSharedRef<SUniformGridPanel> Grid = SNew(SUniformGridPanel).SlotPadding(FMargin(6.f));
+	auto Grid=SNew(SVerticalBox);
 	for (int32 i = 0; i < Clubs.Num(); ++i)
 	{
 		const auto& C = Clubs[i];
@@ -149,16 +156,26 @@ TSharedRef<SWidget> YFBuildClubPickerModal(const FYFViewCtx& Ctx)
 		const FLinearColor CardBg = bPicked ? FLinearColor::FromSRGBColor(FColor(224, 248, 174)) : FYFStyle::SurfaceWhite();
 		const FLinearColor BorderCol = bPicked ? FYFStyle::Navy() : FYFStyle::WithAlpha(FYFStyle::Navy(), 0.25f);
 
-		Grid->AddSlot(i % 3, i / 3)
+		if (!C.bSelectable) continue;
+        FString Key=(C.NameCN+C.NameEN+C.TeamId).Replace(TEXT(" "),TEXT(""));
+        if (C.TeamId==TEXT("100")) Key+=TEXT("曼彻斯特联");
+        if (C.TeamId==TEXT("109")) Key+=TEXT("皇马");
+        if (C.TeamId==TEXT("108")) Key+=TEXT("巴萨");
+        if (C.TeamId==TEXT("119")) Key+=TEXT("国米");
+        Grid->AddSlot().AutoHeight().Padding(2,3)
 		[
-			SNew(SButton)
+			SNew(SButton).Visibility_Lambda([St,Key]{
+                const FString Query=St->ClubSearch.Replace(TEXT(" "),TEXT(""));
+                return Query.IsEmpty() || Key.Contains(Query)?EVisibility::Visible:EVisibility::Collapsed;
+            })
 			.ButtonStyle(&FCoreStyle::Get().GetWidgetStyle<FButtonStyle>("NoBorder"))
 			.ContentPadding(FMargin(0.f))
 			.OnClicked(FOnClicked::CreateLambda([Ctx, LIdCopy, CIdCopy]()
 			{
 				Ctx.State->PickerLeagueId = LIdCopy;
 				Ctx.State->PickerClubId = CIdCopy;
-				Ctx.Refresh();
+                Ctx.State->RegisterVenue=YFVenues::Locked(FCString::Atoi(*CIdCopy));
+                YFOpenWorld(Ctx);
 				return FReply::Handled();
 			}))
 			[
@@ -187,7 +204,7 @@ TSharedRef<SWidget> YFBuildClubPickerModal(const FYFViewCtx& Ctx)
 							]
 							+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 3.f, 0.f, 5.f)
 							[
-								SNew(STextBlock).Text(FText::FromString(FString::Printf(TEXT("主力 OVR %.1f · %d星 · %d人"), C.Best11OVR, C.StarRating, C.SquadCount)))
+								SNew(STextBlock).Text(FText::FromString(FString::Printf(TEXT("对手参考 OVR %.1f · %d星 · %d人"), C.Best11OVR, C.StarRating, C.SquadCount)))
 								.Font(FYFStyle::Font(10, true)).ColorAndOpacity(bPicked ? FYFStyle::Navy() : FYFStyle::Muted())
 							]
 							+ SVerticalBox::Slot().AutoHeight()
@@ -247,15 +264,15 @@ TSharedRef<SWidget> YFBuildClubPickerModal(const FYFViewCtx& Ctx)
 							SNew(SVerticalBox)
 							+ SVerticalBox::Slot().AutoHeight()
 							[
-								SNew(STextBlock).Text(FText::FromString(TEXT("选择联赛与俱乐部 · 2026/27")))
+								SNew(STextBlock).Text(FText::FromString(TEXT("① 选择执教球队 · 随机 23 名三星普通球员 · 首胜送普通十连")))
 								.Font(FYFStyle::Font(20, true)).ColorAndOpacity(FYFStyle::Navy())
 							]
 						]
 						+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 						[
-							GI->bClubSelected
-								? StaticCastSharedRef<SWidget>(SNew(SYFNeoButton).Label(TEXT("关闭")).MinHeight(34.f).FontSize(11).ShadowOffset(1.5f)
-									.OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.State->bShowClubPickerModal = false; Ctx.Refresh(); return FReply::Handled(); })))
+							!GI->bIsSyncing
+                                ? StaticCastSharedRef<SWidget>(SNew(SYFNeoButton).Label(TEXT("返回首页")).MinHeight(34.f).FontSize(11).ShadowOffset(1.5f)
+									.OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.State->bShowClubPickerModal = false; Ctx.GI->LogoutPlayer(); Ctx.Refresh(); return FReply::Handled(); })))
 								: StaticCastSharedRef<SWidget>(SNullWidget::NullWidget)
 						]
 					]
@@ -276,11 +293,16 @@ TSharedRef<SWidget> YFBuildClubPickerModal(const FYFViewCtx& Ctx)
 							]
 						]
 					]
-					+ SVerticalBox::Slot().FillHeight(1.f)
-					[
-						SNew(SScrollBox)
+					+ SVerticalBox::Slot().AutoHeight().Padding(0,0,0,6)
+                    [ SNew(SEditableTextBox).Text(FText::FromString(St->ClubSearch)).Font(FYFStyle::Font(13))
+                        .HintText(FText::FromString(TEXT("在当前联赛搜索中文名、英文名或球队编号")))
+                        .OnTextChanged(FOnTextChanged::CreateLambda([St](const FText& T){St->ClubSearch=T.ToString();})) ]
+                    + SVerticalBox::Slot().FillHeight(1.f)
+                    [
+                        SNew(SScrollBox)
 						+ SScrollBox::Slot() [ Grid ]
-					]
+                    ]
+                    + SVerticalBox::Slot().AutoHeight().Padding(0,5)[Grounds]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 12.f, 0.f, 0.f)
 					[
 						SNew(SBorder).BorderImage(FYFStyle::RoundedBrush(10.f)).BorderBackgroundColor(FYFStyle::SurfaceWhite()).Padding(FMargin(16.f, 12.f))
@@ -313,14 +335,15 @@ TSharedRef<SWidget> YFBuildClubPickerModal(const FYFViewCtx& Ctx)
 							]
 							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 							[
-								SNew(SYFNeoButton).Label(ConfirmLabel).Variant(EYFButtonVariant::Lime).MinHeight(44.f).FontSize(13)
+								SNew(SYFNeoButton).Label(GI->bIsSyncing?FString(TEXT("正在绑定…")):ConfirmLabel).Enabled(!GI->bIsSyncing && SelectedClub && !St->RegisterVenue.IsEmpty()).Variant(EYFButtonVariant::Lime).MinHeight(44.f).FontSize(13)
 								.OnClicked(FOnClicked::CreateLambda([Ctx, ConfirmLeagueId, ConfirmClubId]()
 								{
 									if (ConfirmClubId.IsEmpty()) return FReply::Handled();
 									FString Err;
-									if (Ctx.GI->SelectLeagueAndClub(ConfirmLeagueId, ConfirmClubId, true, Err))
+									if (Ctx.GI->SelectLeagueAndClub(ConfirmLeagueId, ConfirmClubId, true, Err, Ctx.State->RegisterVenue))
 									{
-										Ctx.State->bShowClubPickerModal = false;
+										if(Ctx.GI->IsOnline()){Ctx.Refresh();return FReply::Handled();}
+                                        Ctx.State->bShowClubPickerModal = false;
 										Ctx.Toast(FString::Printf(TEXT("欢迎入主 %s"), *Ctx.GI->UserClubNameCN));
 										Ctx.Navigate(EYFPage::League);
 									}

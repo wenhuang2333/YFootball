@@ -163,7 +163,7 @@ void ACampNouFans::BeginPlay()
     FParse::Value(FCommandLine::Get(),TEXT("CNAttendance="),Attendance);
     FParse::Value(FCommandLine::Get(),TEXT("CNActivity="),Activity);
     CrowdQuality=FMath::Clamp(CrowdQuality,0,3);
-    Attendance=FMath::Clamp(Attendance,0.f,1.f);
+    Attendance=GetLevel()==GetWorld()->PersistentLevel ? FMath::Clamp(Attendance,0.f,1.f) : 0.f;
     Activity=FMath::Clamp(Activity,0.f,1.f);
     if(RowMeshes.Num()!=3 || PortraitMeshes.Num()!=6 ||
         (!MiddleMeshes.IsEmpty() && (MiddleMeshes.Num()!=3 || MiddleMeshes.Contains(nullptr))) ||

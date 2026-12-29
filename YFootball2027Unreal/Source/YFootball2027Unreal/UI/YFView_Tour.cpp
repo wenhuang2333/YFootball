@@ -26,6 +26,7 @@ TSharedRef<SWidget> YFTourButton(const FYFViewCtx& Ctx,bool Campus)
 TSharedRef<SWidget> YFBuildTourView(const FYFViewCtx& Ctx)
 {
     const auto Tour=Ctx.MatchMgr->GetTour();
+    if (Tour->Film) return YFFilm(Ctx);
     auto Action=[](const FString& Text,TFunction<void()> Click,bool Active=false,bool Enabled=true)
     {
         return SNew(SYFNeoButton).Label(Text).Enabled(Enabled).MinHeight(35.f).FontSize(11).ShadowOffset(2.f)
@@ -47,43 +48,6 @@ TSharedRef<SWidget> YFBuildTourView(const FYFViewCtx& Ctx)
         return SNew(STextBlock).Text(FText::FromString(Text)).Font(FYFStyle::Font(13,true))
             .ColorAndOpacity(FYFStyle::Lime());
     };
-    auto Grid=SNew(SVerticalBox);
-    Grid->AddSlot().AutoHeight().Padding(4,7,4,5)
-    [
-        SNew(SHorizontalBox)
-        +SHorizontalBox::Slot().FillWidth(1)[Heading(TEXT("球场"))]
-        +SHorizontalBox::Slot().FillWidth(2)[Heading(TEXT("训练基地"))]
-    ];
-    for(int I=0;I<Tour->Places().Num();)
-    {
-        auto Row=SNew(SHorizontalBox);
-        const int Stadium=I;
-        int End=I+1;
-        while(End<Tour->Places().Num() && Tour->Places()[End].Campus()) ++End;
-        for(;I<End;++I)
-        {
-            const bool Open=Tour->Available(I);
-            const FString Label=FString(Tour->Places()[I].Label)+(Open?TEXT(""):TEXT(" · 暂缺"));
-            const float Width=I==Stadium?1.f:2.f/float(End-Stadium-1);
-            // The same Slate tree stays alive across F, quick visits and level streaming.
-            // Evaluate the selected state every time the menu is shown.
-            Row->AddSlot().FillWidth(Width).Padding(4)
-            [
-                SNew(SOverlay)
-                +SOverlay::Slot()
-                [
-                    SNew(SBox).Visibility_Lambda([Tour,I]{return Tour->Index==I?EVisibility::Collapsed:EVisibility::Visible;})
-                    [Action(Label,[Tour,I]{Tour->Choose(I);},false,Open)]
-                ]
-                +SOverlay::Slot()
-                [
-                    SNew(SBox).Visibility_Lambda([Tour,I]{return Tour->Index==I?EVisibility::Visible:EVisibility::Collapsed;})
-                    [Action(FString(Tour->Places()[I].Label)+TEXT("  ·  当前"),[Tour]{Tour->Menu=false;},true)]
-                ]
-            ];
-        }
-        Grid->AddSlot().AutoHeight()[Row];
-    }
     auto Stations=SNew(SHorizontalBox);
     for(int K=0;K<FTrainingStations::NumStations;++K)
     {
@@ -98,7 +62,7 @@ TSharedRef<SWidget> YFBuildTourView(const FYFViewCtx& Ctx)
             .HAlign(HAlign_Center).VAlign(VAlign_Center)
             [
                 SNew(STextBlock).Font(FYFStyle::Font(18,true)).ColorAndOpacity(FYFStyle::BgCream())
-                .Text_Lambda([Tour]{ return FText::FromString(Tour->Failed?TEXT("场地暂时不可用，请切换地点或退出游览"):FString(TEXT("正在前往  "))+Tour->Place().Label); })
+                .Text_Lambda([Tour]{ return FText::FromString(Tour->Failed?TEXT("场地暂时不可用，请退出游览后重试"):FString(TEXT("正在前往  "))+Tour->Place().Label); })
             ]
         ]
         +SOverlay::Slot().HAlign(HAlign_Left).VAlign(VAlign_Top).Padding(22,20)
@@ -114,9 +78,12 @@ TSharedRef<SWidget> YFBuildTourView(const FYFViewCtx& Ctx)
         +SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(22,20)
         [
             SNew(SHorizontalBox)
-            +SHorizontalBox::Slot().AutoWidth().Padding(4,0)[Action(TEXT("地点与训练区  M"),[Tour]{Tour->Menu=!Tour->Menu;},true)]
+            +SHorizontalBox::Slot().AutoWidth().Padding(4,0)
+            [SNew(SBox).Visibility_Lambda([Tour]{return Tour->HasCity()?EVisibility::Visible:EVisibility::Collapsed;})
+                [Action(TEXT("城市 / 场内  C"),[Tour]{Tour->VisitCity();})]]
+            +SHorizontalBox::Slot().AutoWidth().Padding(4,0)[Action(TEXT("训练区  M"),[Tour]{Tour->Menu=!Tour->Menu;},true)]
             +SHorizontalBox::Slot().AutoWidth().Padding(4,0)[Action(TEXT("返回起点  R"),[Tour]{if(Tour->Ready)Tour->Reset();})]
-            +SHorizontalBox::Slot().AutoWidth().Padding(4,0)[Action(TEXT("退出游览  Esc"),[Ctx]{Ctx.MatchMgr->ExitTour();Ctx.Refresh();})]
+            +SHorizontalBox::Slot().AutoWidth().Padding(4,0)[Action(TEXT("退出游览  退格"),[Ctx]{Ctx.MatchMgr->ExitTour();Ctx.Refresh();})]
         ]
         +SOverlay::Slot().Padding(24,80)
         [
@@ -135,7 +102,6 @@ TSharedRef<SWidget> YFBuildTourView(const FYFViewCtx& Ctx)
                             +SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
                             [SNew(STextBlock).Text(FText::FromString(TEXT("训练日   /   球队经理"))).Font(FYFStyle::Font(12,true)).ColorAndOpacity(FYFStyle::BgCream())]
                         ]
-                        +SVerticalBox::Slot().AutoHeight()[Grid]
                         +SVerticalBox::Slot().AutoHeight().Padding(4,11,4,4)
                         [
                             SNew(SHorizontalBox)
@@ -155,10 +121,10 @@ TSharedRef<SWidget> YFBuildTourView(const FYFViewCtx& Ctx)
             Card(SNew(STextBlock).Font(FYFStyle::Font(11,true)).ColorAndOpacity(FYFStyle::BgCream())
                 .Text_Lambda([Tour]
                 {
-                    if(Tour->Menu) return FText::FromString(TEXT("点击选择地点     1–6  直达训练区     M 或 Esc  关闭"));
-                    const FString Pair=Tour->Place().Campus()?TEXT("返回球场"):TEXT("前往训练基地");
+                    if(Tour->Menu) return FText::FromString(TEXT("选择本场训练区     1–6  直达训练区     M 或 Esc  关闭"));
                     return FText::FromString(Tour->Hint.IsEmpty()?
-                        FString(TEXT("WASD  移动     Ctrl  切换走跑     右键拖动或方向键  环顾     滚轮  缩放     F  "))+Pair+TEXT("     1–6  训练区     G  ")+(Tour->Place().Campus()?TEXT("园区步道"):TEXT("场边")):Tour->Hint);
+                        FString(TEXT("WASD  移动    Ctrl  走跑    空格  跳跃    鼠标  环顾    Esc  显示 / 隐藏鼠标    滚轮  缩放    1–6  训练区    E  互动    G  "))+
+                        (Tour->Place().Campus()?TEXT("园区步道"):TEXT("场边    V  大门    C  城市")):Tour->Hint);
                 }))
         ];
 }

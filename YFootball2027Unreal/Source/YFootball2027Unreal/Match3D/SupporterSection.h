@@ -16,6 +16,13 @@ public:
     TObjectPtr<UInstancedStaticMeshComponent> Spectators;
     virtual void BeginPlay() override;
     void SetAttendance(float Ratio);
+    void SetInView(bool Visible);
+private:
+    void Populate(float Ratio);
+    bool InView=true;
+    float Requested=1.f;
+public:
+    FBox SectionBounds=FBox(ForceInit);
 private:
     TArray<FTransform> Seats;
 };

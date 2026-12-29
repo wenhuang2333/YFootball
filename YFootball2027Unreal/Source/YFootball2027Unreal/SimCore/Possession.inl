@@ -300,7 +300,7 @@ FControlRead FSimMatchWorld::ReadControl() const
     const float Touch = Unit((Reach - .54f) / .98f);
     const float Loose = Unit((Relative - 1.f) / 6.f);
     const float Contact = Unit(P.BraceTime * 2.5f) * P.ImpactLoad;
-    const bool OnHumanSide = Config.bHumanControlsHome && O.Team == 0;
+    const bool OnHumanSide = ControlsPlayer() && O.Team == 0;
     const auto Diff = GetDifficultyParams(OnHumanSide ? std::max(3, Config.DifficultyTier) : Config.DifficultyTier);
     const float Held = AI.Owner == P.Index ? AI.OnBall : 0.f;
     const float Delay = OnHumanSide && O.Index == HumanControlledIdx ? 0.f : ChallengeDelay(O, Diff) - Held;

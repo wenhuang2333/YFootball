@@ -215,7 +215,7 @@ public:
         const auto* Match=Manager.Get();
         const auto* Review=Match?Match->ReviewGraphic():nullptr;
         const auto Area=Geo.GetLocalSize();
-        if (!Review || Area.X<300 || Area.Y<180) return Layer;
+        if (!Review || !Review->ShowOverlay() || Area.X<300 || Area.Y<180) return Layer;
         const auto Ink=FYFStyle::NavyDeep(), White=FLinearColor::White;
         const FLinearColor Mark=Review->Onside?FYFStyle::Lime():FLinearColor(1.f,.07f,.09f);
         const FLinearColor Cyan(.03f,.83f,1.f);

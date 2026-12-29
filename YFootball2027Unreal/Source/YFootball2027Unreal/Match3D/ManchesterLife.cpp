@@ -16,6 +16,7 @@
 #include "Materials/MaterialInstanceDynamic.h"
 #include "InputCoreTypes.h"
 #include "Camera/CameraActor.h"
+#include "Camera/PlayerCameraManager.h"
 #include "Camera/CameraComponent.h"
 #include "Match3D/FootballPlayerController.h"
 
@@ -335,7 +336,7 @@ void AManchesterLife::UpdateSky()
     for(USpotLightComponent* L:TrainingLights) L->SetIntensity(TrainingPower*(L->AttenuationRadius>4100?2020.f:1180.f));
 }
 
-void AManchesterLife::MakeStreet()
+void AManchesterLife::MakeStreet(bool Moving)
 {
     TMap<TPair<UMaterialInterface*,int32>,UMaterialInstanceDynamic*> Cache;
     auto Finish=[&](UMaterialInterface* Source,int32 Awning=-500)
@@ -349,51 +350,55 @@ void AManchesterLife::MakeStreet()
         }
         return M;
     };
-    auto Group=[&](UStaticMesh* Mesh)
+    if(Moving)
     {
-        auto* C=NewObject<UInstancedStaticMeshComponent>(this);
-        C->SetupAttachment(RootComponent);
-        C->SetMobility(EComponentMobility::Movable);
-        C->SetStaticMesh(Mesh);
-        C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
-        C->SetCanEverAffectNavigation(false);
-        C->SetGenerateOverlapEvents(false);
-        C->SetVisibleInRayTracing(false);
-        C->SetAffectDistanceFieldLighting(false);
-        C->SetCastShadow(true);
-        return C;
-    };
-    if(Cars.Num() && CarPaint.Num() && Headlamp && TailLamp)
-    {
-        for(int32 I=0;I<CarPaint.Num();++I)
+        auto Group=[&](UStaticMesh* Mesh)
         {
-            auto* C=Group(Cars[I%Cars.Num()]);
-            C->SetNumCustomDataFloats(5);
-            C->SetEvaluateWorldPositionOffset(true);
-            for(int32 J=0;J<C->GetNumMaterials();++J)
+            auto* C=NewObject<UInstancedStaticMeshComponent>(this);
+            C->SetupAttachment(RootComponent);
+            C->SetMobility(EComponentMobility::Movable);
+            C->SetStaticMesh(Mesh);
+            C->SetCollisionEnabled(ECollisionEnabled::NoCollision);
+            C->SetCanEverAffectNavigation(false);
+            C->SetGenerateOverlapEvents(false);
+            C->SetVisibleInRayTracing(false);
+            C->SetAffectDistanceFieldLighting(false);
+            C->SetCastShadow(true);
+            return C;
+        };
+        if(Cars.Num() && CarPaint.Num() && Headlamp && TailLamp)
+        {
+            for(int32 I=0;I<CarPaint.Num();++I)
             {
-                const FName Key=C->GetStaticMesh()->GetStaticMaterials()[J].MaterialSlotName;
-                if(Key==TEXT("Paint")) C->SetMaterial(J,Finish(CarPaint[I]));
-                else if(Key==TEXT("Pearl")) C->SetMaterial(J,Finish(Headlamp));
-                else if(Key==TEXT("Stop")) C->SetMaterial(J,Finish(TailLamp));
-                else if(CarTrim.Contains(Key)) C->SetMaterial(J,CarTrim[Key]);
+                auto* C=Group(Cars[I%Cars.Num()]);
+                C->SetNumCustomDataFloats(5);
+                C->SetEvaluateWorldPositionOffset(true);
+                for(int32 J=0;J<C->GetNumMaterials();++J)
+                {
+                    const FName Key=C->GetStaticMesh()->GetStaticMaterials()[J].MaterialSlotName;
+                    if(Key==TEXT("Paint")) C->SetMaterial(J,Finish(CarPaint[I]));
+                    else if(Key==TEXT("Pearl")) C->SetMaterial(J,Finish(Headlamp));
+                    else if(Key==TEXT("Stop")) C->SetMaterial(J,Finish(TailLamp));
+                    else if(CarTrim.Contains(Key)) C->SetMaterial(J,CarTrim[Key]);
+                }
+                C->RegisterComponent();
+                Fleet.Add(C);
             }
-            C->RegisterComponent();
-            Fleet.Add(C);
         }
-    }
-    if(NearFigures.Num()==8 && StreetFigures.Num()==8 && WalkingFabric && DistantFabric)
-    {
-        for(int32 I=0;I<16;++I)
+        if(NearFigures.Num()==8 && StreetFigures.Num()==8 && WalkingFabric && DistantFabric)
         {
-            auto* C=Group(I<8?NearFigures[I].Get():StreetFigures[I-8].Get());
-            C->SetNumCustomDataFloats(6);
-            C->SetMaterial(0,Finish(I<8?WalkingFabric.Get():DistantFabric.Get()));
-            C->SetEvaluateWorldPositionOffset(true);
-            C->SetBoundsScale(1.39f);
-            C->RegisterComponent();
-            People.Add(C);
+            for(int32 I=0;I<16;++I)
+            {
+                auto* C=Group(I<8?NearFigures[I].Get():StreetFigures[I-8].Get());
+                C->SetNumCustomDataFloats(6);
+                C->SetMaterial(0,Finish(I<8?WalkingFabric.Get():DistantFabric.Get()));
+                C->SetEvaluateWorldPositionOffset(true);
+                C->SetBoundsScale(1.39f);
+                C->RegisterComponent();
+                People.Add(C);
+            }
         }
+        return;
     }
     for(TActorIterator<AActor> It(GetWorld());It;++It)
     {
@@ -502,7 +507,13 @@ void AManchesterLife::Animate(const FVector& Eye,bool bCampus)
     using namespace ManchesterRoutes;
     const double North=bCampus&&!bCampusOnly?120000.:0.;
     const FVector Origin(0,North,0);
-    const bool Inside=!bCampus && FMath::Abs(Eye.X)<8000 && FMath::Abs(Eye.Y)<5850 && Eye.Z<3450;
+    const bool Visiting=InVenueTour();
+    const bool Inside=!bCampus && (Visiting ? !Manager->GetTour()->Outside :
+        FMath::Abs(Eye.X)<8000 && FMath::Abs(Eye.Y)<5850 && Eye.Z<3450);
+    if(!Inside && Fleet.IsEmpty() && People.IsEmpty()) MakeStreet(true);
+    const auto* PC=GetWorld()->GetFirstPlayerController();
+    const FVector Forward=PC && PC->PlayerCameraManager ? PC->PlayerCameraManager->GetCameraRotation().Vector() : FVector::ZeroVector;
+    auto Behind=[&](FVector At){return (Forward|(At-Eye)) < -480.;};
     if(Inside && !Vehicles && !Visitors)return;
     struct FBatch { TArray<FTransform> Transforms,Previous; TArray<float> Data; };
     TMap<int32,FTransform> Next;
@@ -547,15 +558,15 @@ void AManchesterLife::Animate(const FVector& Eye,bool bCampus)
         Queue+=Weight*Hour.QueueLength;
     }
     const FSchedule Schedule={Occupation,FMath::RoundToInt(Traffic),FMath::RoundToInt(Queue)};
-    const float Demand=Playing?1.f:Schedule.Footfall;
+    const float Demand=(Visiting || Playing)?1.f:Schedule.Footfall;
     if(!Inside && Fleet.Num())
     {
         for(int I=0;I<Lane.Count;++I)
         {
-            if(!Playing && (I*(bCampus?2:5))%Lane.Count>=Schedule.CarsOnRoad)continue;
+            if(!Playing && !Visiting && (I*(bCampus?2:5))%Lane.Count>=Schedule.CarsOnRoad)continue;
             const auto P=Car(bCampus,RoadTime,I);
             const FVector At=Origin+FVector(P.X,P.Y,P.Z)*100;
-            if(FVector::DistSquared(Eye,At)>49000.*49000.) continue;
+            if(Behind(At) || FVector::DistSquared(Eye,At)>49000.*49000.) continue;
             FQuat Yaw(FVector::UpVector,P.Yaw);
             auto& CarBatch=Bodies[I%Fleet.Num()];
             Place(CarBatch,I,Yaw,At,1.);
@@ -585,7 +596,7 @@ void AManchesterLife::Animate(const FVector& Eye,bool bCampus)
             const auto P=Walker(Path,WalkTime,Row,I);
             const FVector At=Origin+FVector(P.X,P.Y,P.Z)*100;
             const double D2=FVector::DistSquared(At,Eye);
-            if(D2>33500.*33500.)continue;
+            if(Behind(At) || D2>33500.*33500.)continue;
             const bool Umbrella=Seed.FRand()<Climate->Mix.Y*.57+Climate->Mix.Z*.12;
             const int Style=Umbrella?6+(Dye>.5):Seed.RandRange(0,5);
             const int32 Id=100+64*Row+I;
@@ -609,7 +620,7 @@ void AManchesterLife::Animate(const FVector& Eye,bool bCampus)
         {
             const FVector At=Origin+FVector(X*100,Y*100,(bCampus?18.3:1.7)+Rise);
             const double D2=FVector::DistSquared(At,Eye);
-            if(D2>22600.*22600.)return;
+            if(Behind(At) || D2>22600.*22600.)return;
             FRandomStream Seed(Id*809+143);
             const float Scale=Seed.FRandRange(.91f,1.025f), Dye=Seed.FRand();
             const bool Open=!Roof && (Id%2) && Climate->Mix.Y>.5;
@@ -825,11 +836,7 @@ void AManchesterLife::Tick(float Dt)
         if(bEnabled && Manager && Manager->GetViewMode()==EAppViewMode::Live3DMatch)
         {
             if(TourIndex) Tour(0);
-            if(PlayCelebration(EManchesterCue::Opening))
-            {
-                bOpeningCamera=true;
-                Tour(3);
-            }
+            PlayCelebration(EManchesterCue::Opening);
         }
     }
     if(!bEnabled)return;
@@ -902,7 +909,7 @@ void AManchesterLife::Tick(float Dt)
     Warmup(Dt,Campus,Eye);
 }
 
-// The four-second walk-on already pauses play. Cut back before kick-off.
+// The shared match manager directs the walk-on.
 // Goals never take camera control away from a live match.
 void AManchesterLife::Tour(int32 View)
 {

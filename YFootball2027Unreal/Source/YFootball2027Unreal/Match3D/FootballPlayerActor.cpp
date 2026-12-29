@@ -661,7 +661,7 @@ void AFootballPlayerActor::PoseRig(const YSim::FSimPlayer& P,bool Carry,float Dt
         Key=Previous==State::SlideTackle?TEXT("Recover_Slide_R"):Previous==State::GKDiveLeft?TEXT("GK_Rise_L"):TEXT("GK_Rise_R");
         Recovery=FMath::Max(0.f,Recovery-Dt); Cycle=1-Recovery/.55f;
     }
-    else if(Keeper && Carry && P.HoldTime>0){Key=TEXT("GK_Catch"); Time=.30f;}
+    else if(Keeper && Carry && P.HoldTime>0 && Speed<=.35f){Key=TEXT("GK_Catch"); Time=.30f;}
     else if(Carry && P.SettleTime>0){
         Section=3;
         Key=Keeper?FName(TEXT("GK_Catch")):Take;

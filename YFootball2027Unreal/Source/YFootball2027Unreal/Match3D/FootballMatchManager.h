@@ -45,6 +45,7 @@ struct FSubBannerDisplay
     int32 OutNumber=0, InNumber=0;
 	FString OutName;
 	FString InName;
+    FString OutVoice, InVoice;
 	int32 Minute = 0;
     int32 AddedSeconds = 0;
 	float RemainingSec = 0.f;
@@ -148,7 +149,16 @@ public:
 
 	// ---- Mode Switching ----
 	void EnterHubMode();
-    bool EnterTour(bool Academy);
+    bool EnterTour(bool Academy,const FString& Destination=FString());
+    bool BeginFilm(const FString& Id);
+    FString FlightFrom, FlightTo;
+    void StartFlight(const FString& From,const FString& To);
+    bool AdvanceFlight(bool Ready,float Dt);
+    TWeakObjectPtr<class ULevelStreamingDynamic> DepartingGround;
+    TArray<FName> FlightPackages;
+    bool HiddenDuringStream=false;
+    void CoverStream(bool Hide);
+    float FlightProgress=0.f;
     void ExitTour();
     TSharedPtr<struct FVenueTour> GetTour() const { return Tour; }
 	void EnterAcademy3DMode();
@@ -163,6 +173,7 @@ public:
 		const FLinearColor& OppKitColor);
 	bool IsTrainingSandbox() const { return bTrainingSandbox; }
 	void EndMatchAndReturnToHub(bool bCommitResult);
+    void ForfeitMatch();
 
 	// ---- Isolated Training Drills (Penalty & Corner — zero GI/save mutation!) ----
 	void EnterTrainingPenalty(
@@ -227,6 +238,7 @@ public:
     const FString& GetTrackingNotice() const { return TrackingNotice; }
     int32 ShirtAt(int32 Index) const { return Index>=0 && Index<22?MatchNumbers[Index]:0; }
 	void ToggleControlModeInMatch();
+    float ChargeGauge() const { return PendingHumanCmd.bCharging ? PendingHumanCmd.ChargeRatio : -1.f; }
 	void SetMatchDifficulty(EAIDifficulty NewDiff);
 
 	// ---- Substitution & Half-Time Controls ----
@@ -398,7 +410,12 @@ private:
 	float CachedSpiritBonusMul = 1.0f;
 
 	float WalkOn=0;
-	YSim::FPlayerInputCmd PendingHumanCmd;
+    bool bOpeningPending=false;
+    TWeakObjectPtr<class UAudioComponent> OpeningMusic;
+    TSharedPtr<struct FVenueActivity> Activity;
+    void UpdateActivity(bool Ready);
+	double HalfDeadline=0.;
+    YSim::FPlayerInputCmd PendingHumanCmd;
 
 	UPROPERTY() TObjectPtr<AFootballPitchActor> PitchActor;
 	UPROPERTY() TObjectPtr<AFootballBallActor> BallActor;

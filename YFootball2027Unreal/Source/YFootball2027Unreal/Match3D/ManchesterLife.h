@@ -93,7 +93,7 @@ private:
     double WarmupMetres=0;
     void Warmup(float DeltaSeconds,bool bCampus,const FVector& Eye);
     void UpdateSky();
-    void MakeStreet();
+    void MakeStreet(bool Moving=false);
     void Animate(const FVector& Eye,bool bCampus);
     void StepShow(float DeltaSeconds);
     void Activate(bool bShow);

@@ -273,9 +273,9 @@ UTexture2D* UYFootballGameInstance::GetOrLoadCrestTexture(const FString& RelCres
 	return Tex;
 }
 
-bool UYFootballGameInstance::SelectLeagueAndClub(const FString& LeagueId, const FString& ClubId, bool bSyncServer, FString& OutError)
+bool UYFootballGameInstance::SelectLeagueAndClub(const FString& LeagueId, const FString& ClubId, bool bSyncServer, FString& OutError, FString Ground)
 {
-	if (bClubLocked && !UserClubId.IsEmpty() && UserClubId != ClubId)
+	if (bClubLocked || bClubSelected || bIsSyncing)
 	{
 		OutError = TEXT("不可更换已选俱乐部");
 		return false;
@@ -301,115 +301,70 @@ bool UYFootballGameInstance::SelectLeagueAndClub(const FString& LeagueId, const 
 		return false;
 	}
 
-	// Load full Lv.1 roster for the chosen club from club_rosters.json
-	const FString RosPath = FPaths::Combine(FPaths::ProjectContentDir(), TEXT("Data/club_rosters.json"));
-	FString RosText;
-	TArray<FFootballPlayerCard> NewSquad;
-	if (FFileHelper::LoadFileToString(RosText, *RosPath))
-	{
-		TSharedPtr<FJsonObject> RRoot;
-		TSharedRef<TJsonReader<>> RReader = TJsonReaderFactory<>::Create(RosText);
-		if (FJsonSerializer::Deserialize(RReader, RRoot) && RRoot.IsValid())
-		{
-			const TSharedPtr<FJsonObject>* RostersObj = nullptr;
-			if (RRoot->TryGetObjectField(TEXT("rosters"), RostersObj) && RostersObj && RostersObj->IsValid())
-			{
-				const TArray<TSharedPtr<FJsonValue>>* Arr = nullptr;
-				if ((*RostersObj)->TryGetArrayField(ClubId, Arr))
-				{
-					for (const auto& PV : *Arr)
-					{
-						const TSharedPtr<FJsonObject> O = PV->AsObject();
-						if (!O.IsValid()) continue;
-						FFootballPlayerCard Card;
-						O->TryGetNumberField(TEXT("id"), Card.Id);
-						O->TryGetStringField(TEXT("name_cn"), Card.NameCN);
-						O->TryGetStringField(TEXT("name_en"), Card.NameEN);
-						Card.ClubCN = Chosen->NameCN;
-						Card.LeagueCN = L.NameCN;
-						O->TryGetStringField(TEXT("pos"), Card.Pos);
-						FString ZStr;
-						O->TryGetStringField(TEXT("zone"), ZStr);
-						Card.Zone = ParseZoneStrV2(ZStr);
-						O->TryGetNumberField(TEXT("age"), Card.Age);
-						O->TryGetNumberField(TEXT("height_cm"), Card.HeightCm);
-						O->TryGetNumberField(TEXT("weight_kg"), Card.WeightKg);
-						FString FootStr;
-						O->TryGetStringField(TEXT("foot"), FootStr);
-						Card.bLeftFoot = FootStr.StartsWith(TEXT("L"), ESearchCase::IgnoreCase);
-						O->TryGetNumberField(TEXT("ovr"), Card.OVR);
-						O->TryGetNumberField(TEXT("star"), Card.Star);
-						O->TryGetStringField(TEXT("card_file"), Card.CardFile);
-						const TArray<TSharedPtr<FJsonValue>>* SkillArr = nullptr;
-						if (O->TryGetArrayField(TEXT("skills"), SkillArr))
-							for (const auto& SV : *SkillArr) Card.Skills.Add(SV->AsString());
-						const TArray<TSharedPtr<FJsonValue>>* TraitArr = nullptr;
-						if (O->TryGetArrayField(TEXT("ai_traits"), TraitArr))
-							for (const auto& TV : *TraitArr) Card.AITraits.Add(TV->AsString());
-						const TSharedPtr<FJsonObject>* SObj = nullptr;
-						if (O->TryGetObjectField(TEXT("stats"), SObj) && SObj && SObj->IsValid())
-						{
-							const auto& S = *SObj;
-							auto GS = [&](const TCHAR* K, int32 D) { int32 V = D; S->TryGetNumberField(K, V); return V; };
-							Card.Stats.Speed        = GS(TEXT("speed"), 55);
-							Card.Stats.Burst        = GS(TEXT("burst"), 55);
-							Card.Stats.Stamina      = GS(TEXT("stamina"), 55);
-							Card.Stats.Strength     = GS(TEXT("strength"), 55);
-							Card.Stats.Agility      = GS(TEXT("agility"), 55);
-							Card.Stats.Balance      = GS(TEXT("balance"), 55);
-							Card.Stats.Jumping       = GS(TEXT("jumping"), 55);
-							Card.Stats.FootPower     = GS(TEXT("foot_power"), 55);
-							Card.Stats.FirstTouch    = GS(TEXT("first_touch"), 55);
-							Card.Stats.BallControl   = GS(TEXT("ball_control"), 55);
-							Card.Stats.Dribbling     = GS(TEXT("dribbling"), 55);
-							Card.Stats.ShortPass     = GS(TEXT("short_pass"), 55);
-							Card.Stats.LongPass      = GS(TEXT("long_pass"), 55);
-							Card.Stats.ThroughPass   = GS(TEXT("through_pass"), 55);
-							Card.Stats.Crossing      = GS(TEXT("crossing"), 55);
-							Card.Stats.Finishing     = GS(TEXT("finishing"), 55);
-							Card.Stats.ShotPower     = GS(TEXT("shot_power"), 55);
-							Card.Stats.LongShot      = GS(TEXT("long_shot"), 55);
-							Card.Stats.Heading       = GS(TEXT("heading"), 55);
-							Card.Stats.Tackling      = GS(TEXT("tackling"), 55);
-							Card.Stats.Sliding       = GS(TEXT("sliding"), 55);
-							Card.Stats.Interception  = GS(TEXT("interception"), 55);
-							Card.Stats.Marking       = GS(TEXT("marking"), 55);
-							Card.Stats.DefAwareness  = GS(TEXT("def_awareness"), 55);
-							Card.Stats.DefEngagement = GS(TEXT("def_engagement"), 55);
-							Card.Stats.Vision        = GS(TEXT("vision"), 55);
-							Card.Stats.Positioning   = GS(TEXT("positioning"), 55);
-							Card.Stats.GKAwareness   = GS(TEXT("gk_awareness"), 40);
-							Card.Stats.GKCatching    = GS(TEXT("gk_catching"), 40);
-							Card.Stats.GKReflexes    = GS(TEXT("gk_reflexes"), 40);
-							Card.Stats.GKReach       = GS(TEXT("gk_reach"), 40);
-							Card.Stats.GKSaving      = GS(TEXT("gk_saving"), 40);
-						}
-						// True Lv.1 baseline
-						Card.Level = 1;
-						Card.Exp = 0;
-						Card.SkillPoints = 0;
-						Card.Energy = 100.f;
-						Card.BaseStats = Card.Stats;
-						Card.BaseOVR = Card.OVR;
-						Card.bHasBaseStats = true;
-						Card.MaxLevel = YFTactics::GetBaseMaxLevelForStar(Card.Star);
-						Card.MarketValueEur = ComputeMarketValueEurV2(Card.OVR, Card.Star);
-						Card.Fame = FMath::Clamp((Card.OVR - 45) * 60, 50, 4500);
-						YFTactics::EnsureCardDefaults(Card);
-						NewSquad.Add(Card);
-					}
-				}
-			}
-		}
-	}
+	const FString Locked = YFVenues::Locked(FCString::Atoi(*ClubId));
+    if (!Locked.IsEmpty()) Ground=Locked;
+    if (YFVenues::Get(Ground).Id!=Ground) { OutError=TEXT("请选择主场"); return false; }
+    if (bSyncServer && !IsLocalCareer())
+    {
+        if (!IsOnline() || Backend.AuthToken.IsEmpty()) { OutError=TEXT("请先联网登录"); return false; }
+        auto Body=MakeShared<FJsonObject>();
+        Body->SetStringField(TEXT("league_id"),LeagueId);
+        Body->SetStringField(TEXT("club_id"),ClubId);
+        Body->SetStringField(TEXT("home_venue"),Ground);
+        bIsSyncing=true;
+        Backend.RequestJSON(TEXT("POST"),TEXT("/api/v1/player/select-club"),Body,
+            FYFHttpCallback::CreateWeakLambda(this,[this](bool Ok,int32 Code,TSharedPtr<FJsonObject> Reply){
+                bIsSyncing=false;
+                const TSharedPtr<FJsonObject>* State=nullptr;
+                if (!Ok || !Reply || !Reply->TryGetObjectField(TEXT("club_state"),State) || !State || !State->IsValid())
+                {
+                    FString Error;
+                    if (Reply) Reply->TryGetStringField(TEXT("error"),Error);
+                    OnAuthCompleted.Broadcast(false,FFootballBackendClient::TranslateErrorToFriendlyCN(Code,Error));
+                    return;
+                }
+                Reply->TryGetNumberField(TEXT("revision"),ServerStateRevision);
+                ApplyClubStateJsonObj(*State);
+                RefreshActiveUserCups();
+                Backend.LoggedInClubName=UserClubNameCN;
+                LastCareerSave=SerializeClubStateJson();
+                OnAuthCompleted.Broadcast(true,TEXT("欢迎入主 ")+UserClubNameCN);
+                OnDataUpdated.Broadcast();
+            }));
+        return true;
+    }
 
-	if (NewSquad.Num() == 0)
-	{
-		OutError = TEXT("未读取到该俱乐部的阵容数据。");
-		return false;
-	}
-
-	// Bind club identity & uniform default opening balance/facilities (decision A9)
+    EnsureTrainingPoolLoaded();
+    TArray<FFootballPlayerCard> NewSquad;
+    TSet<int32> Seen;
+    struct FQuota { EFootballZone Zone; int32 Count; };
+    const FQuota Quotas[]={{EFootballZone::GK,3},{EFootballZone::DEF,8},{EFootballZone::MID,7},{EFootballZone::ATT,5}};
+    for (const auto& Quota:Quotas)
+    {
+        TArray<int32> Candidates;
+        for (int32 I=0;I<TrainingPoolPlayers.Num();++I)
+        {
+            const auto& P=TrainingPoolPlayers[I];
+            if (P.Zone!=Quota.Zone || P.Star!=3 || P.Id<=0 || Seen.Contains(P.Id) ||
+                !P.ServerCardId.IsEmpty() || P.Series!=TEXT("普通") || !P.ArtKey.IsEmpty() || PlaceholderIds.Contains(P.Id)) continue;
+            Seen.Add(P.Id);
+            Candidates.Add(I);
+        }
+        if (Candidates.Num()<Quota.Count) { OutError=TEXT("现役三星球员不足，请检查名单"); return false; }
+        for(int32 J=0;J<Quota.Count;++J)
+        {
+            const int32 Pick=FMath::RandRange(0,Candidates.Num()-1);
+            auto Card=TrainingPoolPlayers[Candidates[Pick]];
+            Candidates.RemoveAtSwap(Pick);
+            Card.MarketValueEur=ComputeMarketValueEurV2(Card.OVR,Card.Star);
+            Card.MaxLevel=YFTactics::GetBaseMaxLevelForStar(3);
+            YFTactics::EnsureCardDefaults(Card);
+            NewSquad.Add(MoveTemp(Card));
+        }
+    }
+    HomeVenue=Ground; VenuePasses.Reset(); ExchangeNotice.Reset();
+    FirstWinTen.Reset();
+    // Bind club identity & uniform default opening balance/facilities (decision A9)
 	bClubSelected = true;
 	bClubLocked = true;
 	UserClubId = Chosen->TeamId;
@@ -421,7 +376,11 @@ bool UYFootballGameInstance::SelectLeagueAndClub(const FString& LeagueId, const 
 	BalanceEur = 380000;
 	StadiumLevel = 1;
 	TicketPriceEur = 24;
-	SeasonYear = 2026;
+    MonthlyPrice=42; SeasonPrice=342; CupPlayedToday=0;
+    ClubSpiritState={}; LastSpiritChangeMsg.Reset();
+    TotalMatchesPlayed=TotalMatchesWon=TotalMatchesLost=TotalMatchesDrawn=0;
+    SeasonYear = 2026;
+    InitFinanceExtensions();
 	CalendarDayOfSeason = 1;
 	CurrentRoundIndex = 0;
 
@@ -438,31 +397,13 @@ bool UYFootballGameInstance::SelectLeagueAndClub(const FString& LeagueId, const 
 
 	RestoreVenueSchedule();
 	RefreshActiveUserCups();
-	Backend.LoggedInClubName = UserClubNameCN;
-
-	// Sync selection to Go server when online
-	if (bSyncServer && IsOnline() && !Backend.AuthToken.IsEmpty())
-	{
-		TSharedPtr<FJsonObject> Body = MakeShared<FJsonObject>();
-		Body->SetStringField(TEXT("league_id"), LeagueId);
-		Body->SetStringField(TEXT("club_id"), ClubId);
-		TWeakObjectPtr<UYFootballGameInstance> WeakSelf(this);
-		Backend.RequestJSON(TEXT("POST"), TEXT("/api/v1/player/select-club"), Body, FYFHttpCallback::CreateLambda(
-			[WeakSelf](bool bOk, int32 Code, TSharedPtr<FJsonObject> Obj)
-			{
-				if (!WeakSelf.IsValid()) return;
-				if (bOk && Obj.IsValid())
-				{
-					double Rev = 1;
-					if (Obj->TryGetNumberField(TEXT("revision"), Rev)) WeakSelf->ServerStateRevision = (int32)Rev;
-					WeakSelf->SaveLocalClubCache();
-				}
-				WeakSelf->OnDataUpdated.Broadcast();
-			}));
-	}
-
-	SaveLocalClubCache();
-	OnDataUpdated.Broadcast();
+	if (IsLocalCareer() && !WriteCareer())
+    {
+        bClubLocked=bClubSelected=false;
+        OutError=TEXT("无法写入本地存档，请检查可用空间");
+        return false;
+    }
+    OnDataUpdated.Broadcast();
 	UE_LOG(LogYFootball, Log, TEXT("Selected club: [%s] %s (%s) | squad=%d | cups=%d | badge=%s"),
 		*UserLeagueId, *UserClubNameCN, *UserClubId, OwnedPlayers.Num(), ActiveUserCups.Num(), *UserCompBadge);
 	return true;
@@ -555,6 +496,7 @@ void UYFootballGameInstance::EnsureTrainingPoolLoaded()
 		O->TryGetNumberField(TEXT("ovr"), Card.OVR);
 		O->TryGetNumberField(TEXT("star"), Card.Star);
 		O->TryGetStringField(TEXT("card_file"), Card.CardFile);
+        Card.CardFile=ResolveCardFile(Card.Series,FString(),Card.Id,Card.CardFile);
 		const TArray<TSharedPtr<FJsonValue>>* SkillArr = nullptr;
 		if (O->TryGetArrayField(TEXT("skills"), SkillArr))
 			for (const auto& SV : *SkillArr) Card.Skills.Add(SV->AsString());
@@ -646,6 +588,8 @@ void UYFootballGameInstance::EnsureTrainingPoolLoaded()
 						if (!O.IsValid()) continue;
 						FFootballPlayerCard Card;
 						ParseCardObj(O, ClubCN, LeagueCN, Card);
+                        bool Placeholder=false;
+                        if (O->TryGetBoolField(TEXT("is_placeholder"),Placeholder) && Placeholder) PlaceholderIds.Add(Card.Id);
 						const FString K = (Card.NameEN + TEXT("|") + Card.ClubCN).ToLower();
 						if (const int32* FoundIdx = KeyToIdx.Find(K))
 						{
@@ -898,18 +842,19 @@ void UYFootballGameInstance::RestoreVenueSchedule()
 
 }
 
-FString UYFootballGameInstance::ResolveMatchVenue(int32& OpponentId) const
+FString UYFootballGameInstance::ResolveMatchVenue(int32& OpponentId, int64 KickoffTicks) const
 {
-	for (const auto& Cup : UserCupFixtures)
-	{
-		if (Cup.DayOfSeason != CalendarDayOfSeason) continue;
+	if (const auto* Current=TodayCup())
+    {
+        const auto& Cup=*Current;
 		const int32 Other = FCString::Atoi(*(Cup.bIsHome ? Cup.AwayToken : Cup.HomeToken));
 		if (Other > 0) OpponentId = Other;
-		return Cup.bIsHome ? HomeVenue : YFVenues::Away(HomeVenue, Other);
+		return Cup.bIsHome ? HomeVenue : YFVenues::Away(HomeVenue, Other, KickoffTicks);
 	}
-	for (const auto& Game : LeagueFixtures)
+	const bool Scheduled=IsMatchDayToday();
+    for (const auto& Game : LeagueFixtures)
 	{
-		if (Game.Round != CurrentRoundIndex + 1 || Game.bPlayed) continue;
+		if (Game.bPlayed || (Scheduled ? Game.DayOfSeason!=CalendarDayOfSeason : Game.Round!=CurrentRoundIndex+1)) continue;
 		if (Game.HomeClubId == UserClubNumericId)
 		{
 			OpponentId = Game.AwayClubId;
@@ -918,7 +863,7 @@ FString UYFootballGameInstance::ResolveMatchVenue(int32& OpponentId) const
 		if (Game.AwayClubId == UserClubNumericId)
 		{
 			OpponentId = Game.HomeClubId;
-			return YFVenues::Away(HomeVenue, OpponentId);
+			return YFVenues::Away(HomeVenue, OpponentId, KickoffTicks);
 		}
 	}
 	return HomeVenue;

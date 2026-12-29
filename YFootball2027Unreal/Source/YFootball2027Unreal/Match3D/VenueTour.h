@@ -42,23 +42,46 @@ struct FVenueTour
     const FTourPlace& Place() const { return Places()[Index]; }
     bool Start(AFootballMatchManager& Manager, const FString& Home, bool Academy);
     void Stop();
-    void Choose(int32 Destination);
-    void PairedGround();
     void Control(APlayerController& PC, float Dt);
     void Tick(AFootballMatchManager& Manager, float Dt, bool Visible);
     void Reset();
     void VisitStation(int32 Station);
     void VisitWalkway();
+    bool Outside=false, Cursor=false, Film=false, City=false;
+    FString FilmVenue;
+    int32 FilmShot=0, Warmup=0;
+    float ShotTime=0;
+    bool SelectFilm(const FString& Key,int32 Scene);
+    void Roll(AFootballMatchManager& Manager,float Dt,bool Visible);
+    void VisitCity();
+    bool HasCity() const { return CityFloor.Side>0 && !CityFloor.Heights.IsEmpty(); }
+    static constexpr int CityRadius=180;
+    FVector ExteriorGate() const;
     bool Running = false;
     bool Ready = false;
     bool Menu = false;
     bool Failed = false;
     bool ReturnToAcademy = false;
-    int32 Index = 0;
     FString Hint;
 private:
+    friend class AFootballMatchManager;
+    int32 Index = INDEX_NONE;
+    void Choose(int32 Destination);
     TWeakObjectPtr<UPoseableMeshComponent> Body;
-    TStrongObjectPtr<UAnimSequence> Clips[3];
+    enum EFootClip : int32 { WalkOver=6, RunOver, TapL, TapR, DriveL, DriveR, ClipCount };
+    TStrongObjectPtr<UAnimSequence> Clips[ClipCount];
+    FTourCrossing Crossing;
+    float CrossingTravel(float Time) const;
+    int32 KickClip=INDEX_NONE;
+    float KickTime=0.f, KickYaw=0.f;
+    bool FollowThrough=false;
+    void UpdateKick(float Dt,const FVector& Dir,const FTourStrike& Strike);
+    int32 JumpClip=INDEX_NONE;
+    float JumpTime=0.f;
+    float JumpLift=0.f;
+    void EndJump();
+    void BeginJump();
+    float Clearance(float Time) const;
     TWeakObjectPtr<UCameraComponent> TourCamera;
     float SavedBlur=0.f, SavedFov=0.f;
     bool OverrideBlur=false, Cut=true;
@@ -67,7 +90,7 @@ private:
     FTrainingStations Stations;
     float NoticeTime = 0.f;
     TArray<TWeakObjectPtr<AActor>> Hidden;
-    FTourFloor Floor;
+    FTourFloor Floor,CityFloor;
     FVector Centre = FVector::ZeroVector;
     FVector Point = FVector::ZeroVector;
     FVector2D Input = FVector2D::ZeroVector;
@@ -76,12 +99,17 @@ private:
     bool Prepare(AFootballMatchManager& Manager);
     void Arrive(const FVector& P,float Heading,const TCHAR* Label);
     void Move(float Dt);
+    bool Ground(const FVector& At,double& Height,int Radius=1) const;
+    int32 NearbyStation() const;
+    FVector InnerGate=FVector::ZeroVector;
+    float DrillTime=0;
+    int32 Drill=INDEX_NONE;
+    int32 Reps[6]{};
     void Expression(float Dt);
     void Pose(float Dt);
     void Camera(AFootballMatchManager& Manager, float Dt);
 #if WITH_EDITOR
     void Review(AFootballMatchManager& Manager, float Dt);
-    int32 PendingPair = INDEX_NONE;
     int32 Frames = 0;
     int32 WaitFrames = 0;
     double StartTime = 0;

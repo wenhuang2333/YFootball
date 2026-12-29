@@ -145,6 +145,12 @@ bool FTourFloor::Survey(UWorld* World, const FTourPlace& Place, const FVector& C
     if (!FCompression::CompressMemory(NAME_Zlib,Packed.GetData(),Size,Heights.GetData(),Heights.Num())) return false;
     Packed.SetNum(Size);
     UE_LOG(LogTemp,Display,TEXT("TOUR survey %s size=%d centre=%d"),Place.Key,Size,int(Heights[(Side+1)*Side/2]));
+    if (FParse::Param(FCommandLine::Get(),TEXT("TourCity")))
+    {
+        FString Report;
+        if (!FParse::Value(FCommandLine::Get(),TEXT("TourReport="),Report)) return false;
+        return FFileHelper::SaveArrayToFile(Packed,*(Report/(FString(Place.Key)+TEXT("_city.floor"))));
+    }
     const int32 Middle=(Side+1)*Side/2;
     if(Heights[Middle]==Void || Heights[Middle]==Blocked)
     {

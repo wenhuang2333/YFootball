@@ -225,6 +225,7 @@ void FSimMatchWorld::ChooseCorner(FSimPlayer &P)
         Time = Delivery.StandardFlightSec;
     }
     auto &Plan = AI.Team[P.Team];
+    Plan.Directed=false;
     Plan.Passer = P.Index;
     Plan.Receiver = Best.Receiver;
     Plan.PassAge = 0;

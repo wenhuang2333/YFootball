@@ -139,7 +139,7 @@ TSharedRef<SWidget> YFBuildLockerView(const FYFViewCtx& Ctx)
 	{
 		const int32 OwnedIdx = Filtered[k];
 		const auto& P = GI->OwnedPlayers[OwnedIdx];
-		const FSlateBrush* Brush = !P.ArtUrl.IsEmpty() ? Ctx.GetRemoteBrush(P.ArtUrl) : Ctx.GetCardBrush(P.CardFile);
+		const FSlateBrush* Brush = Ctx.GetCardBrush(P.CardFile);
 		Grid->AddSlot().Padding(FMargin(6.f))
 		[
 			YFMakeCardTile(P, Brush, St->SelectedOwnedIdx == OwnedIdx, GI->StartingXI.Contains(OwnedIdx),
@@ -154,7 +154,7 @@ TSharedRef<SWidget> YFBuildLockerView(const FYFViewCtx& Ctx)
 	{
 		const int32 SelIdx = St->SelectedOwnedIdx;
 		const auto& SP = GI->OwnedPlayers[SelIdx];
-		const FSlateBrush* BigBrush = !SP.ArtUrl.IsEmpty() ? Ctx.GetRemoteBrush(SP.ArtUrl) : Ctx.GetCardBrush(SP.CardFile);
+		const FSlateBrush* BigBrush = Ctx.GetCardBrush(SP.CardFile);
 
 		Inspector->AddSlot().AutoHeight()
 		[

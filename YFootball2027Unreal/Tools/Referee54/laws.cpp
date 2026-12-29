@@ -840,12 +840,16 @@ static void delays(int d)
         }
         REQUIRE(w.Ref.DelaySteps==600 && w.Ref.Countdown()==1);
         auto delivered=w;
+        FPlayerInputCmd release; release.bPassPressed=true;
+        delivered.Step(SimFixedDt,release);
         for(int j=0;j<125 && delivered.Phase==M::SetPiece;++j) delivered.Step(SimFixedDt,{});
         REQUIRE(delivered.Phase==M::LivePlay && !count(delivered,"DELAY") && !delivered.Ref.Countdown());
         auto committed=w;
         committed.PhaseTimer=.56f;
+        // Even a late takeover still needs an explicit delivery.
+        REQUIRE(committed.CanWaitForOutlet());
+        committed.Step(SimFixedDt,release);
         REQUIRE(!committed.CanWaitForOutlet() && !committed.RestartDelay());
-        committed.Step(SimFixedDt,wait);
         REQUIRE(!committed.Ref.Countdown() && committed.PhaseTimer<.56f);
         auto impeded=w;
         impeded.Players[14].Pos=spot;
@@ -1920,6 +1924,7 @@ static void penaltyImpact(int d)
         for(int j=0;j<260 && w.RestartStage==Stage::Ready;++j)
         {
             FPlayerInputCmd cmd;
+            cmd.bShootPressed=j==0;
             if (which && !acted && (which==1?w.PhaseTimer<1.f:
                 which==3?w.PhaseTimer<.05f:w.Players[shooter].WindTicks>1))
             { cmd.bSkillPressed=true;acted=true; }

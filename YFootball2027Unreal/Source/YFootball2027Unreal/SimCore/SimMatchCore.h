@@ -117,6 +117,9 @@ namespace YSim
 		bool bTacklePressed = false;
 		bool bSwitchPressed = false;
 		float ChargeRatio = 0.45f; // 0..1 power gauge
+        bool bCharging=false;
+        int ChargingAction=-1;
+        bool Kick() const { return bPassPressed || bThroughPressed || bLobPressed || bShootPressed; }
         bool bWaitForOutlet = false; // level, never a latched pass input
 	};
 
@@ -124,6 +127,7 @@ namespace YSim
 	{
 		int32_t Id = 0;
 		std::string Name;
+        std::string EnglishName;
 		std::string Pos = "CMF";
 		int32_t OVR = 75;
 		float HeightM = 1.80f;
@@ -229,7 +233,7 @@ namespace YSim
         EHandDelivery Kind = EHandDelivery::None;
         int Receiver=-1, Frame=0;
         Vec3 Target{}, Chest{}, AtRelease{};
-        float Yaw=0.f, StartYaw=0.f;
+        float Yaw=0.f, StartYaw=0.f, ManualPower=-1.f;
         bool Returning=false, Released=false, Declined=false;
         int Marker() const { return Kind==EHandDelivery::Roll?43:34; }
         int Blend() const { return Kind==EHandDelivery::Roll?10:6; }
@@ -244,8 +248,11 @@ namespace YSim
 		int32_t Team = 0;        // 0 = Home, 1 = Away
 		int32_t Slot = 0;        // 0 = GK, 1..10 outfield
 		FSimPlayerProfile Profile;
+        std::array<float,32> FreshStats{}, AppliedStats{};
+        bool HasFresh=false;
+        void ApplyFatigue();
 
-		// Anchor normalized position (for Home attacking +X)
+        // Anchor normalized position (for Home attacking +X)
 		float AnchorNormX = 0.f;
 		float AnchorNormY = 0.f;
         FTemporaryPost StandIn;
@@ -310,6 +317,7 @@ namespace YSim
 		float DecisionTimer = 0.f;
 		Vec3 CachedAITarget = { 0.f, 0.f, 0.f };
         ESetPieceType StrikeRestart = ESetPieceType::None;
+        bool ManualStrike=false; // Only meaningful while WindTicks > 0.
         bool Clearance = false, PenaltyStrike = false;
         int32_t GoalsScored = 0;
 		int32_t Assists = 0;
@@ -392,6 +400,7 @@ namespace YSim
 		int32_t Team = 0;          // 0 = Home, 1 = Away
 		int32_t Slot = 0;          // 0..10
 		std::string Name;
+        std::string EnglishName;
 		std::string Pos = "CMF";
 		int32_t OVR = 75;
 		bool bIsGK = false;
@@ -458,7 +467,7 @@ namespace YSim
 	{
 		int32_t SlotIdx = -1;          // Home slot [0..10]
 		int32_t OutPlayerId = 0;
-		std::string OutName;
+		std::string OutName, OutEnglish;
 		FSimPlayerProfile InProfile;
 		float InStartStamina = 100.f;
 		int32_t BenchOwnedIdx = -1;
@@ -471,8 +480,8 @@ namespace YSim
 		int32_t SlotIdx = -1;
 		int32_t OutPlayerId = 0;
 		int32_t InPlayerId = 0;
-		std::string OutName;
-		std::string InName;
+		std::string OutName, OutEnglish;
+		std::string InName, InEnglish;
 		int32_t Minute = 0;
 	};
 
@@ -670,19 +679,41 @@ namespace YSim
         int PeriodEnd() const { return PeriodStart()+(Half<=2 ? 45 : 15); }
         const FPeriodTime& Clock() const { return Periods[Half-1]; }
         bool IsClockRunning() const { return ClockRunning; }
-        // The normal preparation runs on its own. A manager-only side never
-        // consumes a held key. A committed run-up cannot be paused mid-stride.
-        bool CanWaitForOutlet() const
+        int InputOwner() const
         {
-            if (!Config.bHumanControlsHome || Ball.OwnerIdx<0 || Ball.OwnerIdx>=11 ||
+            return Phase==EMatchPhase::KickOffWait && Ball.OwnerIdx<0 ? KickOffTaker(SetPieceTeam) : Ball.OwnerIdx;
+        }
+        struct FPreparedHeader
+        {
+            int Owner=-1, Source=-1, Age=0;
+            FPlayerInputCmd Cmd;
+            float Timing(int I) const { return I>=0 && Owner==I?std::min(.20f,.006f*Age):0.f; }
+        } HeaderInput;
+        int ChargeTarget() const;
+        void ReadHeader(const FPlayerInputCmd& Cmd);
+        void Forfeit();
+        bool Forfeited=false;
+        bool ControlsPlayer() const { return HeaderInput.Owner>=0 || Config.bHumanControlsHome || OverrideTicks>0 || QueuedOwner>=0; }
+        // A restart belongs to one taker. Only a release for that taker may
+        // start the run-up. Once the foot is swinging the action is committed.
+        bool AwaitingRestartInput() const
+        {
+            if (!ControlsPlayer() || SetPieceTeam!=0 || SetPieceType==ESetPieceType::DroppedBall ||
+                (Phase!=EMatchPhase::KickOffWait && Phase!=EMatchPhase::SetPiece) ||
+                (RestartStage!=ERestartStage::None && RestartStage!=ERestartStage::Ready)) return false;
+            const int I=InputOwner();
+            return I>=0 && I<11 && !Players[I].WindTicks && QueuedOwner!=I;
+        }
+        bool CanWaitForOutlet(bool Preview=false) const
+        {
+            if ((!Preview && !ControlsPlayer()) || Ball.OwnerIdx<0 || Ball.OwnerIdx>=11 ||
                 Shootout.Started || Ref.Abandoned) return false;
             const auto& Taker=Players[Ball.OwnerIdx];
             if (Taker.WindTicks || Taker.Unavailable() || Taker.Distribution.Holding()) return false;
             if (Phase==EMatchPhase::LivePlay) return Taker.Profile.bIsGK && Taker.HoldTime>0.f;
             return Phase==EMatchPhase::SetPiece && SetPieceTeam==0 &&
-                RestartStage==ERestartStage::Ready && (
-                (SetPieceType==ESetPieceType::ThrowIn && PhaseTimer>.94f) ||
-                (SetPieceType==ESetPieceType::GoalKick && PhaseTimer>1.22f));
+                RestartStage==ERestartStage::Ready && QueuedOwner<0 &&
+                (SetPieceType==ESetPieceType::ThrowIn || SetPieceType==ESetPieceType::GoalKick);
         }
         int TicksPerMinute() const;
         int AddedSeconds() const;
@@ -780,7 +811,15 @@ namespace YSim
 			const std::vector<std::pair<float, float>>& AwayAnchors);
 
 		void Step(float Dt, const FPlayerInputCmd& HumanCmd);
-        void DiscardBufferedInput() { LatchedInput={}; }
+        // Controller charges must not survive a whistle, pause or a mode change
+        // even if the same squad slot is selected on both sides of the cut.
+        uint32_t InputEpoch=0;
+        void DiscardBufferedInput()
+        {
+            ++InputEpoch;
+            LatchedInput={}; OverrideTicks=QueuedTicks=MoveTicks=0;
+            QueuedOwner=MoveOwner=-1; LastStick={}; HeaderInput={};
+        }
         // Called only once the field is gone. The score, timed periods, roster
         // statistics, goals, shootout results and textual report remain readable.
         void ReleasePlaybackData();
@@ -900,7 +939,12 @@ namespace YSim
 
 		uint32_t RngState = 2027001;
 		float Accumulator = 0.f;
-        FPlayerInputCmd LatchedInput;
+        void TakeOverPossession();
+        FPlayerInputCmd LatchedInput, QueuedKick;
+        int OverrideTicks=0,QueuedOwner=-1,QueuedTicks=0,MoveTicks=0,MoveOwner=-1;
+        Vec3 LastStick{};
+        void ReadControls(const FPlayerInputCmd& Cmd);
+        int HandTarget(const FSimPlayer& P,const Vec3& Aim,float Power,bool Touchline) const;
         int32_t PrevPasserIdx = -1;
         int32_t PassRecipient = -1;
         bool HasFinalPass(const FSimPlayer& Receiver) const;
@@ -1059,7 +1103,7 @@ namespace YSim
 		void StepAllPlayers(float Dt, const FPlayerInputCmd& HumanCmd);
 		void UpdateHumanPlayer(FSimPlayer& P, float Dt, const FPlayerInputCmd& Cmd);
 		void UpdateAIPlayer(FSimPlayer& P, float Dt, const FDifficultyParams& Diff);
-		void UpdateGoalkeeperAI(FSimPlayer& GK, float Dt, const FDifficultyParams& Diff, bool Wait=false);
+		void UpdateGoalkeeperAI(FSimPlayer& GK, float Dt, const FDifficultyParams& Diff, bool Wait=false, const FPlayerInputCmd& Cmd={});
         void ExecutePass(FSimPlayer& P, const Vec3& AimDir, bool bThrough, bool bLob, float Power, float NoiseDeg,
                          ESetPieceType Restart = ESetPieceType::None, const FBallChoice* Intent = nullptr);
         void ExecuteShot(FSimPlayer& P, const Vec3& AimDir, float Power, float NoiseDeg,
@@ -1068,7 +1112,7 @@ namespace YSim
         void ExecuteTackle(FSimPlayer& P, bool bSlide);
 		void ApplyTouchImpulseDribble(FSimPlayer& P, const Vec3& MoveDir, bool bSprint, float Dt);
 		void AutoSwitchHumanPlayer(bool bForceManual);
-		int32_t FindBestPassTarget(const FSimPlayer& P, const Vec3& PreferDir, bool bThrough, float& OutScore) const;
+		int32_t FindBestPassTarget(const FSimPlayer& P, const Vec3& PreferDir, bool bThrough, float& OutScore, float Power=.45f, bool Lob=false) const;
 		void ShowBanner(const std::string& Title, const std::string& Sub, float Duration = 2.6f);
 
 		// Stats / event / rating helpers

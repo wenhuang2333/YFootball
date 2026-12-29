@@ -76,14 +76,18 @@ namespace YSim
         Coaches[0].LastSub = LastSub;
         CoachSequence = {};
         AI.ManualLock = 0;
-        LatchedInput = {};
+        DiscardBufferedInput();
         AI.ShapeIn = 0;
         for (int I = 0; I < 11; ++I)
         {
             AI.Choices[I] = {};
             if (!Players[I].WindTicks) Players[I].DecisionTimer = 0;
         }
-        if (bEnabled) AutoSwitchHumanPlayer(false);
+        if (bEnabled)
+        {
+            TakeOverPossession();
+            AutoSwitchHumanPlayer(false);
+        }
     }
 
 	float FSimMatchWorld::GetHomePossessionPct() const
@@ -188,6 +192,7 @@ namespace YSim
 		Req.SlotIdx = SlotIdx;
 		Req.OutPlayerId = OutP.Profile.Id;
 		Req.OutName = OutP.Profile.Name;
+        Req.OutEnglish=OutP.Profile.EnglishName;
 		Req.InProfile = InProfile;
 		Req.InProfile.bIsGK = (SlotIdx == 0);
 		Req.InStartStamina = ClampF(InStamina, 15.f, 100.f);
@@ -263,6 +268,7 @@ namespace YSim
             P.Clearance = P.PenaltyStrike = false;
             CancelAssessment(P);
             P.Profile = Req.InProfile;
+        P.HasFresh=false;
             P.Profile.Pos = SlotPos;
 			P.Profile.bIsGK = (Req.SlotIdx == 0);
 			P.Pos = KeepPos;
@@ -294,6 +300,7 @@ namespace YSim
 			Ev.InPlayerId = Req.InProfile.Id;
 			Ev.OutName = Req.OutName;
 			Ev.InName = Req.InProfile.Name;
+        Ev.OutEnglish=Req.OutEnglish; Ev.InEnglish=Req.InProfile.EnglishName;
 			Ev.Minute = EventMinute();
 			CompletedSubEvents.push_back(Ev);
 
@@ -1099,7 +1106,7 @@ namespace YSim
 		const std::vector<std::pair<float, float>>& HomeAnchors,
 		const std::vector<std::pair<float, float>>& AwayAnchors)
 	{
-		Config = InConfig;
+		Config = InConfig; Forfeited=false; HeaderInput={};
         AI = {};
         RngState = InConfig.RandomSeed ? InConfig.RandomSeed : 2027001u;
 		TimeScaleMatchMinPerSec = 90.f / static_cast<float>(std::max(1, Config.RealDurationMinutes) * 60);
@@ -1324,6 +1331,8 @@ namespace YSim
         HumanControlledIdx = KickOffTaker(0);
     }
 
+    #include "SimCore/ManualInput.inl"
+    #include "SimCore/PlayerReadiness.inl"
     #include "SimCore/Restart.inl"
 
     void FSimMatchWorld::SetupSetPiece(ESetPieceType Type, int32_t Team, const Vec3& Spot, bool bPenalty)
@@ -1486,14 +1495,20 @@ namespace YSim
 		}
 	}
 
+
 	void FSimMatchWorld::Step(float Dt, const FPlayerInputCmd& HumanCmd)
 	{
 		Dt = ClampF(Dt, 0.f, 0.1f);
 		Accumulator += Dt;
         // A tap between simulation ticks must survive a fast display, and a
         // slow frame must not turn a single manual switch into several switches.
-        if (Config.bHumanControlsHome)
         {
+            // Preserve a direction tap shorter than one physics step.
+            if (HumanCmd.MoveX*HumanCmd.MoveX+HumanCmd.MoveY*HumanCmd.MoveY>.01f && !LatchedInput.Kick())
+            {
+                LatchedInput.MoveX=HumanCmd.MoveX;
+                LatchedInput.MoveY=HumanCmd.MoveY;
+            }
             LatchedInput.bPassPressed |= HumanCmd.bPassPressed;
             LatchedInput.bThroughPressed |= HumanCmd.bThroughPressed;
             LatchedInput.bLobPressed |= HumanCmd.bLobPressed;
@@ -1515,12 +1530,18 @@ namespace YSim
             auto Cmd = LatchedInput;
             LatchedInput = {};
             if (!(Cmd.bPassPressed || Cmd.bThroughPressed || Cmd.bLobPressed || Cmd.bShootPressed ||
-                  Cmd.bSkillPressed))
+                  Cmd.bSkillPressed) && Cmd.MoveX==0.f && Cmd.MoveY==0.f)
             {
                 Cmd.MoveX = HumanCmd.MoveX;
                 Cmd.MoveY = HumanCmd.MoveY;
             }
             Cmd.bSprint = HumanCmd.bSprint;
+            Cmd.bCharging = HumanCmd.bCharging;
+            if (Cmd.bCharging && !Cmd.Kick())
+            {
+                Cmd.ChargingAction=HumanCmd.ChargingAction;
+                Cmd.ChargeRatio=HumanCmd.ChargeRatio;
+            }
             Cmd.bWaitForOutlet = HumanCmd.bWaitForOutlet;
             // Players react to the first read immediately. A same-step
             // whistle can end a duel before a live turnover is established.
@@ -1548,7 +1569,9 @@ namespace YSim
 		{
 			return;
 		}
-		++WorldStepCounter;
+		if (!HistoricalReplay()) for (auto& P:Players) P.ApplyFatigue();
+        if (Phase!=EMatchPhase::HalfTime) ReadControls(HumanCmd);
+        ++WorldStepCounter;
         MoveOfficials(Dt);
         if (Ref.Throwing>=0 && Phase==EMatchPhase::LivePlay)
         {
@@ -1598,31 +1621,40 @@ namespace YSim
         if (Phase == EMatchPhase::KickOffWait || Phase == EMatchPhase::SetPiece)
         {
             if (SetPieceType==ESetPieceType::DroppedBall) { DropBall(); return; }
-            const bool WaitForOutlet=HumanCmd.bWaitForOutlet && CanWaitForOutlet() &&
-                PhaseTimer<=(SetPieceType==ESetPieceType::ThrowIn?1.f:1.28f);
-            if (WaitForOutlet)
+            const bool Waiting=AwaitingRestartInput();
+            const bool Throw=SetPieceType==ESetPieceType::ThrowIn;
+            const bool Timed=Throw || SetPieceType==ESetPieceType::GoalKick;
+            if (Waiting && (!Timed || PhaseTimer<=(Throw?1.f:1.28f)))
             {
-                if (RestartDelay()) return;
-                if (!Ref.RestartObstructed)
+                auto& Taker=Players[InputOwner()];
+                Taker.Vel={};
+                Taker.AnimState=EActionAnim::Idle;
+                // Keep the referee clock even when taking over from the AI
+                // mid-approach. A whistle may change possession, never pass.
+                if (Timed && CanWaitForOutlet())
                 {
-                    SearchForOutlet(Dt);
-                    return;
+                    if (RestartDelay()) return;
+                    if (!Ref.RestartObstructed) SearchForOutlet(Dt);
                 }
+                return;
             }
             else if (Ref.DelaySteps)
             {
                 Ref.DelaySteps=0;
                 if (Ref.Crew[0].Gesture==Laws::Signal::Count) Ref.Crew[0].Hold=0;
             }
-            if (bIsPenaltyKick && Config.bHumanControlsHome && SetPieceTeam==1 &&
+            if (QueuedOwner>=0 && QueuedOwner==InputOwner())
+            {
+                // The player already chose the delivery. Keep the actual
+                // throw / approach / plant, skip the AI's initial look around.
+                const float Lead=SetPieceType==ESetPieceType::KickOff?.12f:
+                    Throw?1.f:bIsPenaltyKick?1.47f:1.22f;
+                PhaseTimer=std::min(PhaseTimer,Lead);
+            }
+            if (bIsPenaltyKick && ControlsPlayer() && SetPieceTeam==1 &&
                 std::fabs(HumanCmd.MoveY)>.3f)
                 Ref.KeeperPlan=std::copysign(2.55f,HumanCmd.MoveY);
-            if (bIsPenaltyKick && Config.bHumanControlsHome && SetPieceTeam==0 && HumanCmd.bShootPressed)
-            {
-                Ref.Aimed=true; Ref.Aim=ClampF(HumanCmd.MoveY,-1.f,1.f);
-                Ref.Power=ClampF(HumanCmd.ChargeRatio,0.f,1.f);
-            }
-            if (bIsPenaltyKick && Ball.OwnerIdx>=0 && Config.bHumanControlsHome && !SetPieceTeam &&
+            if (bIsPenaltyKick && Ball.OwnerIdx>=0 && ControlsPlayer() && !SetPieceTeam &&
                 HumanCmd.bSkillPressed)
             {
                 const auto& Kicker=Players[Ball.OwnerIdx];
@@ -1678,14 +1710,29 @@ namespace YSim
 					Ball.LastTouchPlayerIdx = Kicker;
 					Ball.LastTouchTeam = SetPieceTeam;
                     PlanTeams(0);
-                    PlanRestart(Players[Kicker], SetPieceType);
+                    if (QueuedOwner==Kicker)
+                    {
+                        auto& T=Players[Kicker];
+                        ExecutePass(T,FacingAim(T,QueuedKick),QueuedKick.bThroughPressed,QueuedKick.bLobPressed,QueuedKick.ChargeRatio,1.4f,SetPieceType);
+                        QueuedOwner=-1;
+                    }
+                    else PlanRestart(Players[Kicker], SetPieceType);
                 }
 				else if (Ball.OwnerIdx >= 0)
 				{
 					FSimPlayer& Taker = Players[Ball.OwnerIdx];
                     PlanTeams(0);
                     const float TeamDir = (Taker.Team == 0) ? (float)HomeAttackDir : (float)(-HomeAttackDir);
-					if (SetPieceType == ESetPieceType::CornerKick && Config.bEnableStructuredCorner && !HistoricalReplay())
+					if (QueuedOwner==Taker.Index && SetPieceType!=ESetPieceType::ThrowIn && !bIsPenaltyKick)
+                    {
+                        const auto Aim=FacingAim(Taker,QueuedKick,.50f);
+                        if (QueuedKick.bShootPressed && SetPieceType==ESetPieceType::FreeKick)
+                            ExecuteShot(Taker,Aim,QueuedKick.ChargeRatio,1.6f);
+                        else ExecutePass(Taker,Aim,QueuedKick.bThroughPressed,QueuedKick.bLobPressed || QueuedKick.bShootPressed,
+                                         QueuedKick.ChargeRatio,1.4f,SetPieceType);
+                        QueuedOwner=-1;
+                    }
+                    else if (SetPieceType == ESetPieceType::CornerKick && Config.bEnableStructuredCorner && !HistoricalReplay())
                     {
                         ChooseCorner(Taker);
                     }
@@ -1727,7 +1774,14 @@ namespace YSim
                     }
                     else if (SetPieceType == ESetPieceType::FreeKick && bIsPenaltyKick)
 					{
-                        if (Shootout.InProgress() || (Config.bHumanControlsHome && Taker.Team==0 && Ref.Aimed))
+                        if (QueuedOwner==Taker.Index && QueuedKick.bShootPressed)
+                        {
+                            Ref.Aimed=true;
+                            Ref.Aim=ClampF(QueuedKick.MoveY,-1.f,1.f);
+                            Ref.Power=ClampF(QueuedKick.ChargeRatio,0.f,1.f);
+                            QueuedOwner=-1;
+                        }
+                        if (Shootout.InProgress() || (Taker.Team==0 && Ref.Aimed))
                             PlacePenalty(Taker);
                         else if (Config.bEnableStructuredPenalty && !HistoricalReplay())
                             ChoosePenalty(Taker);
@@ -2190,13 +2244,14 @@ namespace YSim
 
 	void FSimMatchWorld::AutoSwitchHumanPlayer(bool bForceManual)
 	{
-		if (!Config.bHumanControlsHome) return;
+		if (!ControlsPlayer()) return;
 		if (Ball.OwnerIdx >= 0 && Ball.OwnerIdx < 11)
 		{
 			HumanControlledIdx = Ball.OwnerIdx;
 			return;
 		}
 
+        if (HeaderInput.Owner>=0 && !bForceManual) return;
         if (!bForceManual && !Players[HumanControlledIdx].Unavailable())
         {
             if (AI.ManualLock > 0) return;
@@ -2248,7 +2303,7 @@ namespace YSim
 	void FSimMatchWorld::StepAllPlayers(float Dt, const FPlayerInputCmd& HumanCmd)
 	{
 		const auto EntryPhase=Phase;
-        if (Config.bHumanControlsHome)
+        if (ControlsPlayer())
 		{
             AI.ManualLock = std::max(0.f, AI.ManualLock - Dt);
             AutoSwitchHumanPlayer(HumanCmd.bSwitchPressed);
@@ -2287,6 +2342,12 @@ namespace YSim
                     // Feet cannot pull back a released ball already travelling
                     // away. A fast pass just brushing a team-mate carries on.
                     const float Along = Vec3::Dot2D(P.Pos - Ball.Pos, Ball.Vel.Norm2D());
+                    const auto& Route=AI.Team[P.Team];
+                    if (ActivePass.bActive && ActivePass.Team==P.Team && Route.Directed &&
+                        Route.Passer==Ball.LastTouchPlayerIdx && Route.Receiver>=0 &&
+                        Route.Receiver!=i && BallSpd>6.f &&
+                        Vec3::Dot2D(Route.Destination-P.Pos,Ball.Vel.Norm2D())>2.f)
+                        continue;
                     if (BallSpd > 4.f && Along < -.07f && D > .28f) continue;
                     if (ActivePass.bActive && P.Team == ActivePass.Team && !P.Profile.bIsGK &&
                         AI.Team[P.Team].Receiver >= 0 && AI.Team[P.Team].Receiver != i &&
@@ -2306,7 +2367,7 @@ namespace YSim
                     {
 						continue; // Handled by dedicated 3D dive/parry logic in UpdateGoalkeeperAI
 					}
-					if (BallSpd > 21.f && !P.Profile.bIsGK)
+					if (BallSpd > 21.f && !P.Profile.bIsGK && !(BackPass && Route.Directed && Route.Receiver==i))
 					{
 						// Deflection block only if really square in path (<0.55m)
 						if (D < 0.55f)
@@ -2388,9 +2449,10 @@ namespace YSim
 				Ball.LastTouchPlayerIdx = BestClaimer;
 				Ball.LastTouchTeam = Claimer.Team;
                 auto& Route = AI.Team[Claimer.Team];
+                const bool PassArrival=ActivePass.bActive;
                 const bool Expected = ActivePass.bActive && Route.Receiver == BestClaimer && Route.PassAge > .30f;
                 if (!HistoricalReplay() && Expected && Route.Scanning == BestClaimer &&
-                    !(Config.bHumanControlsHome && Claimer.Team == 0))
+                    !(ControlsPlayer() && Claimer.Team == 0))
                 {
                     const float Out = Claimer.Team ? -float(HomeAttackDir) : float(HomeAttackDir);
                     Route.Opening = Tactics::OpenBody(*this, Claimer, Ball.Pos, 0, Out, Route.Outlet);
@@ -2415,7 +2477,9 @@ namespace YSim
                 }
                 const Vec3 Relative=Ball.Vel-Claimer.Vel;
                 const float Impact=ClampF(Relative.Len()/20.f,0.f,1.f);
-                const float Retain=.055f+(.22f+.19f*Impact)*(1.f-TrapQuality);
+                const float ArrivalPace=PassArrival && !HistoricalReplay()?Tactics::Unit((Relative.Len()-10.f)/14.f):0.f;
+                const float Excess=ArrivalPace*(1.f-TrapQuality);
+                const float Retain=.055f+(.22f+.19f*Impact)*(1.f-TrapQuality)+.09f*Excess;
                 const Vec3 ClaimPreVel = Ball.Vel;
                 Ball.Vel=Claimer.Vel+Relative*Retain;
                 Ball.Vel.Z=Ball.Pos.Z>.25f ? -1.25f-1.9f*Impact : .18f*Impact;
@@ -2428,8 +2492,8 @@ namespace YSim
                         EKeeperContactClass::None, ClaimPreVel, Ball.Vel);
                     CloseActiveShotChain();
                 }
-                Claimer.SettleTime=.044f+Impact*(.20f-.14f*TrapQuality);
-                if (Expected && Route.Scanning == BestClaimer && !(Config.bHumanControlsHome && Claimer.Team == 0))
+                Claimer.SettleTime=.044f+Impact*(.20f-.14f*TrapQuality)+.10f*Excess;
+                if (Expected && Route.Scanning == BestClaimer && !(ControlsPlayer() && Claimer.Team == 0))
                 {
                     // A single, bounded contact into space. The ball stays
                     // ballistic after this touch, including on a poor read.
@@ -2450,7 +2514,7 @@ namespace YSim
                     Claimer.SettleTime *= 1.f - Set * (Claimer.Profile.Traits.OneTouch ? .39f : .18f);
                 }
                 Claimer.NextTap=0.f;
-				if (Claimer.Team == 0 && Config.bHumanControlsHome)
+				if (Claimer.Team == 0 && ControlsPlayer())
 				{
 					HumanControlledIdx = BestClaimer;
 				}
@@ -2468,7 +2532,10 @@ namespace YSim
             for (int32_t i = 0; i < 22; ++i)
 			{
 				const FSimPlayer& P = Players[i];
-				if ((P.InRestartWall && Ref.WallSteps>0) || P.Unavailable() || P.TouchCooldown > 0.f || P.StunTimer > 0.f || P.Profile.bIsGK) continue;
+                // A passive first touch at the feet is allowed. A headed shot
+                // or clearance by the selected player needs a prepared action.
+                if (ControlsPlayer() && i==HumanControlledIdx && HeaderInput.Owner!=i) continue;
+                if ((P.InRestartWall && Ref.WallSteps>0) || P.Unavailable() || P.TouchCooldown > 0.f || P.StunTimer > 0.f || P.Profile.bIsGK) continue;
 				const float MaxReachZ = !HistoricalReplay() ? Tactics::AirHeight(P, false) :
                     P.Profile.HeightM + 0.55f + (P.Profile.Jumping / 100.f) * 0.65f;
                 if (Ball.Pos.Z > MaxReachZ || P.AirLeapTimer > 0) continue;
@@ -2501,7 +2568,7 @@ namespace YSim
                 // A free jump is optional only if the ball will still be
                 // playable below the chest. A fast ball going past needs a
                 // header now, even with no marker at the current height.
-                if (HistoricalReplay() || Alone < 0 || Tactics::CanBringDown(Players[Alone], Ball))
+                if (HistoricalReplay() || Alone < 0 || (Alone!=HeaderInput.Owner && Tactics::CanBringDown(Players[Alone], Ball)))
                     AttIdx = DefIdx = -1;
             }
             if (AttIdx >= 0 || DefIdx >= 0 || (bGKReady && GKDist <= 2.3f))
@@ -2509,8 +2576,8 @@ namespace YSim
 				YSim::FSimPlayerProfile DummyAtt{}, DummyDef{};
 				const auto& AttP = (AttIdx >= 0) ? Players[AttIdx].Profile : DummyAtt;
 				const auto& DefP = (DefIdx >= 0) ? Players[DefIdx].Profile : DummyDef;
-				const float AttTiming = (AttIdx >= 0) ? ClampF(1.f - AttBest / 2.2f, 0.25f, 1.f) : 0.f;
-				const float DefTiming = (DefIdx >= 0) ? ClampF(1.f - DefBest / 2.2f, 0.25f, 1.f) : 0.f;
+				const float AttTiming = (AttIdx >= 0) ? ClampF(1.f + HeaderInput.Timing(AttIdx) - AttBest / 2.2f, 0.25f, 1.f) : 0.f;
+				const float DefTiming = (DefIdx >= 0) ? ClampF(1.f + HeaderInput.Timing(DefIdx) - DefBest / 2.2f, 0.25f, 1.f) : 0.f;
 				const float AttFat = (AttIdx >= 0) ? ClampF(0.75f + 0.25f * (Players[AttIdx].Stamina / 100.f), 0.72f, 1.f) : 0.f;
 				const float DefFat = (DefIdx >= 0) ? ClampF(0.75f + 0.25f * (Players[DefIdx].Stamina / 100.f), 0.72f, 1.f) : 0.f;
 				YDrill::FRng Drng(RngState ^ 0xAE91A1u);
@@ -2539,6 +2606,30 @@ namespace YSim
                         Choice = FinalizeDecisionCollector(
                             Winner, EDecisionContext::Header, ESetPieceType::None, HeaderCollector,
                             Choice, HeaderBestCid, HeaderRngBefore, RngState, HeaderNearest, HeaderPressure);
+                    }
+                    const bool Prepared=HeaderInput.Owner==Winner.Index;
+                    if (Prepared)
+                    {
+                        const auto& Input=HeaderInput.Cmd;
+                        const float Power=ClampF(Input.ChargeRatio,.05f,1.f);
+                        const auto Aim=FacingAim(Winner,Input,1.35f);
+                        Choice={};
+                        Choice.Power=Power;
+                        if (Input.bShootPressed)
+                        {
+                            Choice.Action=EChoice::Shoot;
+                            const float AimY=ClampF(Aim.Y*3.35f+.12f*Winner.Pos.Y,-3.45f,3.45f);
+                            Choice.Target={WinDir*52.5f,AimY,.28f+1.55f*Power};
+                        }
+                        else
+                        {
+                            Choice.Action=Input.bThroughPressed?EChoice::Through:Input.bLobPressed?EChoice::Loft:EChoice::Pass;
+                            float Score=0;
+                            Choice.Receiver=FindBestPassTarget(Winner,Aim,Input.bThroughPressed,Score,Power,Input.bLobPressed);
+                            Choice.Target=Choice.Receiver>=0?Players[Choice.Receiver].Pos:Ball.Pos+Aim*(4.f+12.f*Power);
+                            if (Input.bThroughPressed) Choice.Target+=Aim*(1.f+3.f*Power);
+                            Choice.Target.Z=Input.bLobPressed?1.55f:.3f;
+                        }
                     }
                     AI.Choices[Winner.Index] = Choice;
                     RecordDecision(Winner.Index, Choice, EDecisionContext::Header);
@@ -2575,6 +2666,7 @@ namespace YSim
                         Pace = 8.2f + .037f * A.Heading + .027f * A.Strength +
                                .135f * std::min(24.f, Ball.Vel.Len()) - 1.8f * Cost;
                     }
+                    if (Prepared) Pace*=.55f+.72f*Choice.Power+.08f*HeaderInput.Timing(Winner.Index);
                     const float Flight = Cushion ? .57f : ClampF(Gap.Len2D() / Pace, .26f, 1.45f);
                     const Vec3 Spin(0, Gap.X >= 0 ? 3.f : -3.f, 0);
                     const Vec3 Exit = PlanFlight(Gap, Spin, Flight, Pace * 1.12f);
@@ -2584,6 +2676,7 @@ namespace YSim
                     if (!Clear && !Finish && !Cushion)
                     {
                         auto& Plan = AI.Team[Winner.Team];
+                        Plan.Directed=false;
                         Plan.Passer = Winner.Index;
                         Plan.Receiver = Choice.Receiver;
                         Plan.Destination = Choice.Target;
@@ -2595,6 +2688,7 @@ namespace YSim
                 if (Duel.Outcome != YDrill::EAerialOutcome::None && Duel.WinnerIdx >= 0)
 				{
 					FSimPlayer& W = Players[Duel.WinnerIdx];
+                    HeaderInput={};
 					W.TouchCooldown = 0.42f;
 					W.AirLeapDuration = 0.56f;
 					W.AirLeapTimer = 0.56f;
@@ -2790,9 +2884,9 @@ namespace YSim
             else if (P.Profile.bIsGK)
 			{
 				UpdateGoalkeeperAI(P, Dt, P.Team == 0 ? HomeAIDiff : AwayDiff,
-                    HumanCmd.bWaitForOutlet && Ball.OwnerIdx==P.Index && CanWaitForOutlet());
+                    Ball.OwnerIdx==P.Index && !P.Team && (HumanCmd.bCharging || (HumanCmd.bWaitForOutlet && CanWaitForOutlet())), HumanCmd);
 			}
-			else if (Config.bHumanControlsHome && i == HumanControlledIdx)
+			else if (ControlsPlayer() && i == HumanControlledIdx)
 			{
 				UpdateHumanPlayer(P, Dt, HumanCmd);
 			}
@@ -2818,7 +2912,7 @@ namespace YSim
 			const float MatchDtMin = TimeScaleMatchMinPerSec * Dt;
 			const float DrainRate = (Spd > 6.4f) ? 1.15f : ((Spd > 2.5f) ? 0.35f : -0.25f);
 			const float StamRes = 1.25f - 0.0055f * P.Profile.StaminaStat;
-			P.Stamina = ClampF(P.Stamina - DrainRate * StamRes * MatchDtMin, 15.f, 100.f);
+			P.Stamina = ClampF(P.Stamina - DrainRate * StamRes * MatchDtMin, 0.f, 100.f);
             if (P.StatIdx >= 0 && P.StatIdx < int(PlayerStats.size()))
                 PlayerStats[P.StatIdx].EndEnergy = P.Stamina;
 		}
@@ -2897,9 +2991,10 @@ namespace YSim
         const Vec3 Dir=MoveDir.Len2D()>.1f?MoveDir.Norm2D():Vec3(std::cos(P.FacingYawRad),std::sin(P.FacingYawRad),0.f);
         // Preserve time for the next support step. A long push needs more recovery than a close tap.
         const float Cut=Speed>.5f?ClampF(1.f-Vec3::Dot2D(Dir,P.Vel.Norm2D()),0.f,1.f):0.f;
-        const float Interval=ClampF(.30f-.012f*Speed-.055f*Skill+(bSprint?.08f:0.f)
+        const bool CloseStep=ControlsPlayer() && P.Index==HumanControlledIdx && MoveTicks>0 && MoveTicks<=7;
+        const float Interval=CloseStep?.135f:ClampF(.30f-.012f*Speed-.055f*Skill+(bSprint?.08f:0.f)
             +.04f*Cut+.045f*Water+.035f*LooseSnow,.16f,.38f);
-        const float Reach=.36f+.045f*Speed+(bSprint?.16f:0.f)-.13f*Cut;
+        const float Reach=CloseStep?ClampF(Vec3::Dot2D(Ball.Pos-P.Pos,Dir)+.18f,.29f,.72f):.36f+.045f*Speed+(bSprint?.16f:0.f)-.13f*Cut;
         Vec3 Error=P.Pos+Dir*Reach+Vec3(-Dir.Y,Dir.X,0)*((P.Profile.LeftFoot?-.048f:.048f)+.048f*std::sin(P.StridePhase))-Ball.Pos;
         Error.Z=0.f;
         const Vec3 Wanted=P.Vel+Error*(.78f/Interval)+Dir*(Speed>.5f?1.35f*Interval:0.f);
@@ -2918,11 +3013,31 @@ namespace YSim
 		const float MaxSpdBase = 5.4f + (P.Profile.Speed / 100.f) * 3.55f; // ~7.8 - 8.95 m/s
 		const float FatigueMul = 0.78f + 0.22f * (P.Stamina / 100.f);
 		const float CarryMul = (Ball.OwnerIdx == P.Index) ? (0.86f + 0.0012f * P.Profile.Dribbling) : 1.0f;
-		const float TargetSpeed = (Cmd.bSprint ? MaxSpdBase : (MaxSpdBase * 0.72f)) * FatigueMul * CarryMul;
+		const float FullSpeed = (Cmd.bSprint ? MaxSpdBase : (MaxSpdBase * 0.72f)) * FatigueMul * CarryMul;
 
-		Vec3 InputDir(Cmd.MoveX, Cmd.MoveY, 0.f);
+		if (HeaderInput.Owner==P.Index && Ball.OwnerIdx<0)
+        {
+            // Approach the predicted descending contact, leaving the stick free for aim.
+            auto Path=Ball;
+            for (int I=0;I<60 && (Path.Vel.Z>0.f || Path.Pos.Z>P.Profile.HeightM+.28f);++I)
+                AdvanceBall(Path,2.f*SimFixedDt,Water,LooseSnow);
+            const auto Gap=Path.Pos-P.Pos;
+            Tactics::Move(P,Gap.Norm2D()*std::min(MaxSpdBase*FatigueMul,Gap.Len2D()*6.f),Dt,1.f-.1f*Water-.15f*LooseSnow);
+            const auto Turn=FacingAim(P,HeaderInput.Cmd,Dt*(4.f+P.Profile.Agility*.044f));
+            P.FacingYawRad=std::atan2(Turn.Y,Turn.X);
+            return;
+        }
+        Vec3 InputDir(Cmd.MoveX, Cmd.MoveY, 0.f);
 		const float InputMag = ClampF(InputDir.Len2D(), 0.f, 1.f);
-		Vec3 DesiredVel = (InputMag > 0.08f) ? (InputDir.Norm2D() * (TargetSpeed * InputMag)) : Vec3(0.f, 0.f, 0.f);
+		const bool HasBall=Ball.OwnerIdx==P.Index;
+        const bool Moving=InputMag>.10f;
+        const bool Fresh=Moving && (P.Index!=MoveOwner || MoveTicks==0 || Vec3::Dot2D(InputDir.Norm2D(),LastStick)<.65f);
+        MoveOwner=P.Index;
+        MoveTicks=Moving?(Fresh?1:std::min(60,MoveTicks+1)):0;
+        LastStick=Moving?InputDir.Norm2D():Vec3{};
+        const float CarryBlend=Tactics::Unit((MoveTicks-6)/9.f);
+        const float TargetSpeed=HasBall?LerpF(2.05f,FullSpeed,CarryBlend):FullSpeed;
+        Vec3 DesiredVel = (InputMag > 0.10f) ? (InputDir.Norm2D() * (TargetSpeed * InputMag)) : Vec3(0.f, 0.f, 0.f);
 
 		Tactics::Move(P, DesiredVel, Dt, 1.f - .10f * Water - .15f * LooseSnow);
 
@@ -2934,18 +3049,20 @@ namespace YSim
 			P.FacingYawRad = WrapAngle(P.FacingYawRad + ClampF(DiffYaw, -TurnRate * Dt, TurnRate * Dt));
 		}
 
-		const Vec3 AimDir = (InputMag > 0.15f) ? InputDir.Norm2D() : Vec3(std::cos(P.FacingYawRad), std::sin(P.FacingYawRad), 0.f);
+		const auto& Action=QueuedOwner==P.Index?QueuedKick:Cmd;
+        const Vec3 AimDir=FacingAim(P,Action);
 
 		if (Ball.OwnerIdx == P.Index)
 		{
 			if (P.SettleTime>0.f || Ball.Pos.Z>.48f) return;
-            if (Cmd.bShootPressed)
-			{
-				ExecuteShot(P, AimDir, ClampF(Cmd.ChargeRatio, 0.35f, 1.0f), 1.6f);
+            if (Action.Kick()) QueuedOwner=-1;
+            if (Action.bShootPressed)
+            {
+                ExecuteShot(P,AimDir,ClampF(Action.ChargeRatio,.05f,1.f),1.6f);
 			}
-			else if (Cmd.bPassPressed || Cmd.bThroughPressed || Cmd.bLobPressed)
+			else if (Action.bPassPressed || Action.bThroughPressed || Action.bLobPressed)
 			{
-				ExecutePass(P, AimDir, Cmd.bThroughPressed, Cmd.bLobPressed, ClampF(Cmd.ChargeRatio, 0.35f, 1.0f), 1.4f);
+				ExecutePass(P,AimDir,Action.bThroughPressed,Action.bLobPressed,ClampF(Action.ChargeRatio,.05f,1.f),1.4f);
 			}
 			else if (Cmd.bSkillPressed && P.SkillTimer <= 0.f)
 			{
@@ -2959,7 +3076,22 @@ namespace YSim
 			}
 			else
 			{
-				ApplyTouchImpulseDribble(P, AimDir, Cmd.bSprint, Dt);
+				if (!Moving)
+                {
+                    // A single cushion on reception, then let friction stop the ball.
+                    // Brake a rolling carry without kicking it forward every few ticks.
+                    if (Ball.Pos.Z<.3f && (Ball.Pos-P.Pos).Len2D()<.94f && P.NextTap<=0 && Ball.Vel.Len2D()>.32f)
+                    {
+                        Ball.Vel.X*=.18f; Ball.Vel.Y*=.18f;
+                        P.NextTap=P.TapPeriod=.14f;
+                        CaptureLine(P);
+                    }
+                }
+                else
+                {
+                    if (Fresh && !P.SkillMiss) P.NextTap=std::min(P.NextTap,.035f);
+                    ApplyTouchImpulseDribble(P,LastStick,Cmd.bSprint && CarryBlend>.7f,Dt);
+                }
 			}
 		}
 		else
@@ -2988,8 +3120,10 @@ namespace YSim
     // Aim assistance is limited to the user's chosen cone. It may
     // distinguish between two receivers but never reverses a manual pass.
     int32_t FSimMatchWorld::FindBestPassTarget(const FSimPlayer& P, const Vec3& Aim, bool Through,
-                                               float& OutScore) const
+                                               float& OutScore,float Power,bool Lob) const
     {
+        const float Range=Lob?54.f:Through?39.f:32.f;
+        const float Wanted=LerpF(Lob?7.f:3.f,Range,Tactics::Unit(Power*(.82f+.0026f*P.Profile.FootPower)));
         const float Dir = P.Team ? -float(HomeAttackDir) : float(HomeAttackDir);
         int Winner = -1;
         OutScore = -1e5f;
@@ -3000,13 +3134,12 @@ namespace YSim
             const Vec3 Toward = Mate.Pos - P.Pos;
             const float D = Toward.Len2D();
             const float Align = Vec3::Dot2D(Toward.Norm2D(), Aim);
-            if (D < 2.4f || D > (Through ? 42.f : 32.f) || Align < .53f) continue;
-            const Vec3 To = Mate.Pos + Mate.Vel * (Through ? .78f : .32f) + Vec3(Through ? 4.5f * Dir : 0, 0, 0);
-            const float T = D / Tactics::GroundSpeed(P, D, .65f, LooseSnow);
-            const float Safety = Tactics::Lane(*this, P.Team, Ball.Pos, To, T, .16f, false);
-            float Score = 2.8f * Align + .65f * Safety - .019f * std::fabs(D - (Through ? 18.f : 12.f));
-            if (Through) Score += .3f * Tactics::Unit(Toward.X * Dir / 15.f);
-            if (Mate.Pos.X * Dir > OffsideLine(P.Team)) Score -= 1.25f;
+            if (D < (Lob?6.f:2.4f) || D>Range+5.f || Align<.78f) continue;
+            const Vec3 To=Mate.Pos+Mate.Vel*(Through?.64f:.25f);
+            const float T=D/Tactics::GroundSpeed(P,D,Power,LooseSnow);
+            const float Safety=Tactics::Lane(*this,P.Team,Ball.Pos,To,T,.16f,Lob);
+            float Score=6.f*Align+.48f*Safety-.116f*std::fabs(D-Wanted);
+            if (Mate.Pos.X*Dir>OffsideLine(P.Team) && Mate.Pos.X*Dir>std::max(0.f,Ball.Pos.X*Dir)) Score-=1.6f;
             if (Score > OutScore)
             {
                 OutScore = Score;
@@ -3048,48 +3181,38 @@ namespace YSim
     {
         const Vec3 Incoming=Ball.Vel;
 		float DummyScore = 0.f;
-        int32_t TargetIdx = Intent ? Intent->Receiver : FindBestPassTarget(P, AimDir, bThrough, DummyScore);
+        int32_t TargetIdx = Intent ? Intent->Receiver : FindBestPassTarget(P,AimDir,bThrough,DummyScore,Power,bLob);
         const float Forward=P.Team==0?float(HomeAttackDir):-float(HomeAttackDir);
         const bool Cross =
             Intent ? Intent->Action == EChoice::Cross
                    : bLob && std::fabs(P.Pos.Y) > 16.f && P.Pos.X * Forward > 23.f && AimDir.Y * P.Pos.Y < 0.f;
-        if (bLob && !Intent)
+        Vec3 TargetPos;
+        float Dist=0.f;
+        if (Intent) TargetPos=Intent->Target;
+        else if (TargetIdx>=0)
         {
-            DummyScore=-1.f;TargetIdx=-1;
-            for (int I=P.Team*11;I<P.Team*11+11;++I)
-            {
-                const Vec3 To=Players[I].Pos-P.Pos;
-                const float D=To.Len2D(), Align=Vec3::Dot2D(To.Norm2D(),AimDir);
-                if (I == P.Index || Players[I].Unavailable() || D < 7.f || D > 60.f || Align < .50f) continue;
-                const float Miss=Cross?(Players[I].Pos-Vec3(Forward*42.f,0,0)).Len2D():std::fabs(D-12.f-40.f*Power);
-                const float Score=3.f*Align-(Cross?.135f:.061f)*Miss;
-                if (Score>DummyScore) {TargetIdx=I;DummyScore=Score;}
-            }
+            const auto& Mate=Players[TargetIdx];
+            const float Lead=bLob?ClampF((Mate.Pos-P.Pos).Len2D()*.037f,.38f,1.65f):bThrough?.65f:.25f;
+            TargetPos=Mate.Pos+Mate.Vel*Lead;
+            if (bThrough) TargetPos+=AimDir*(1.6f+Power*4.8f);
         }
-		Vec3 TargetPos;
-		float Dist = 16.f;
-        if (Intent)
-            TargetPos = Intent->Target;
-        else if (TargetIdx >= 0 && DummyScore > -0.2f)
-        {
-			const FSimPlayer& Mate = Players[TargetIdx];
-			const float LeadTime = bLob ? ClampF((Mate.Pos-P.Pos).Len2D()*.037f,.38f,1.65f) : (bThrough ? .78f : .32f);
-			const float TeamDir = (P.Team == 0) ? (float)HomeAttackDir : (float)(-HomeAttackDir);
-			TargetPos = Mate.Pos + Mate.Vel * LeadTime + (bThrough ? Vec3(TeamDir * 4.5f, 0.f, 0.f) : Vec3(0.f, 0.f, 0.f));
-			Dist = (TargetPos - P.Pos).Len2D();
-		}
-		else
-		{
-            TargetIdx = -1;
-            Dist = 12.f + Power * (bLob?38.f:20.f);
-			TargetPos = P.Pos + AimDir * Dist;
-		}
+        else TargetPos=P.Pos+AimDir*(5.f+Power*(bLob?49.f:30.f));
 
-        if (!Intent && Cross && (TargetIdx < 0 || DummyScore <= -.2f)) TargetPos = Vec3(Forward * 42.f, 0.f, 0.f);
         TargetPos.X=ClampF(TargetPos.X,-52.f,52.f);
         TargetPos.Y=ClampF(TargetPos.Y,-33.6f,33.6f);
         Dist=(TargetPos-Ball.Pos).Len2D();
         Vec3 Dir = (TargetPos - Ball.Pos).Norm2D();
+        if (!Intent)
+        {
+            // Leading a runner and clipping at a sideline must not pull the
+            // pass behind the player. A clearance can leave the field.
+            const float Axis=std::atan2(AimDir.Y,AimDir.X);
+            const float Off=WrapAngle(std::atan2(Dir.Y,Dir.X)-Axis);
+            const float Yaw=Axis+ClampF(Off,-.62f,.62f);
+            Dir={std::cos(Yaw),std::sin(Yaw),0};
+            if (TargetIdx<0) Dist=5.f+Power*(bLob?49.f:30.f);
+            TargetPos=Ball.Pos+Dir*Dist;
+        }
 		// Apply non-cheating motor scatter scaled by Passing stat + Proficiency + Midfield Line Balance
         const float PassMul = ClampF(P.Profile.ProficiencyMul *
                                          (P.Team == 0 ? Config.HomeMidfieldFactor : Config.AwayMidfieldFactor),
@@ -3112,7 +3235,8 @@ namespace YSim
 		const float FootSpinMul  = ClampF(0.72f + (P.Profile.FootPower / 100.f) * 0.55f, 0.75f, 1.32f);
         if (bLob)
         {
-            const float Time = Tactics::AirTime(Dist, Power, Cross);
+            const float Time=Tactics::AirTime(Dist,Power,Cross)*(Intent?1.f:
+                ClampF(1.20f-.34f*Power-.0014f*(P.Profile.FootPower-70),.78f,1.22f));
             const float Bend=Cross?(P.Pos.Y>0?1.f:-1.f)*Forward*15.f:RandRange(-5.f,5.f);
             Ball.Spin=Vec3(FinalDir.Y*10.f,-FinalDir.X*10.f,Bend)*FootSpinMul;
             Vec3 Delta=FinalDir*Dist;
@@ -3123,7 +3247,8 @@ namespace YSim
         }
         else
         {
-            const float Speed = Tactics::GroundSpeed(P, Dist, Power, LooseSnow);
+            const float Speed = Intent?Tactics::GroundSpeed(P,Dist,Power,LooseSnow):
+                ClampF((4.8f+.30f*Dist+12.2f*Power+.06f*LooseSnow*Dist)*FootSpeedMul,5.f,30.f);
             Ball.Vel=FinalDir*Speed;
             Ball.Vel.Z=.26f;
             Ball.Spin=Vec3(0,0,RandRange(-3.f,3.f)*FootSpinMul);
@@ -3132,12 +3257,14 @@ namespace YSim
         P.Clearance = Intent ? Intent->Action == EChoice::Clear
                              : bLob && Restart == ESetPieceType::None && P.Pos.X * Forward < -32.5f;
         auto& Plan = AI.Team[P.Team];
+        Plan.Directed=!Intent && TargetIdx>=0;
         Plan.Passer = P.Index;
         Plan.Receiver = TargetIdx;
         Plan.Destination = TargetPos;
         Plan.PassAge = 0;
-        Plan.Flight = bLob ? Tactics::AirTime(Dist, Power, Cross) : Dist / std::max(3.f, Ball.Vel.Len2D() * .84f);
+        Plan.Flight = bLob ? Tactics::AirTime(Dist, Power, Cross)*(Intent?1.f:ClampF(1.20f-.34f*Power-.0014f*(P.Profile.FootPower-70),.78f,1.22f)) : Dist / std::max(3.f, Ball.Vel.Len2D() * .84f);
         AI.ShapeIn = 0;
+        P.ManualStrike=!Intent;
         if(PrepareStrike(P,Ball,bLob?2:1,Incoming,AimRoll,NearestStrikeOpponent(*this,P),Restart)) return;
         Ball.OwnerIdx = -1;
 		Ball.LastTouchPlayerIdx = P.Index;
@@ -3156,13 +3283,21 @@ namespace YSim
         const Vec3 Incoming=Ball.Vel;
 		const float TeamDir = (P.Team == 0) ? (float)HomeAttackDir : (float)(-HomeAttackDir);
 		const float OppGoalX = TeamDir * PitchHalfX;
-		// Aim away from opposing GK into left or right corner!
-		const int32_t OppGKIdx = (1 - P.Team) * 11;
-		const float OppGKY = Players[OppGKIdx].Pos.Y;
-		const float OpenCornerSign = (OppGKY >= 0.f) ? -1.f : 1.f;
-        const float CornerBias =
-            Intent ? Intent->Target.Y
-                   : ClampF(OpenCornerSign * RandRange(2.15f, 3.10f) + AimDir.Y * 0.65f, -3.20f, 3.20f);
+        float CornerBias=Intent?Intent->Target.Y:0.f;
+        if (!Intent)
+        {
+            const Vec3 Centre=Vec3(OppGoalX,0,0)-Ball.Pos;
+            const float Depth=std::max(.7f,std::fabs(Centre.X));
+            const float Angle=Depth/std::max(Depth,Centre.Len2D());
+            const float Lateral=ClampF((AimDir.Y*Depth+Ball.Pos.Y*AimDir.X*TeamDir)/
+                                        std::max(.75f,AimDir.X*TeamDir),-3.3f,3.3f);
+            const float Pressure=Tactics::Unit((3.2f-NearestStrikeOpponent(*this,P))/2.8f);
+            const float Accuracy=Tactics::TechniqueLevel(LerpF(P.Profile.Finishing,P.Profile.LongShot,
+                                                   Tactics::Unit((Centre.Len2D()-12.f)/12.f)));
+            const float Read=(.18f+.40f*Accuracy)*(.64f+.36f*Angle)*(1.f-.55f*Pressure);
+            const float Open=Players[(1-P.Team)*11].Pos.Y>=0?-2.85f:2.85f;
+            CornerBias=ClampF(LerpF(Lateral,Open,Read),-3.24f,3.24f);
+        }
         const Vec3 GoalTarget(OppGoalX, CornerBias, 0.f);
 
 		Vec3 ToGoal = (GoalTarget - P.Pos).Norm2D();
@@ -3188,8 +3323,8 @@ namespace YSim
         const float Spread =
             Intent ? (.60f * NoiseDeg + 1.10f + 4.6f * (1.f - Technique) + 3.4f * Strain + 1.4f * Long) *
                          ClampF(FinishAcc + .22f, .79f, 1.35f)
-                   : NoiseDeg * FinishAcc;
-        const bool Direct = Intent && !RestartPenalty && Phase==EMatchPhase::SetPiece &&
+                   : NoiseDeg*FinishAcc*(1.f+1.55f*Strain+.58f*Long)+2.1f*Turn+1.6f*Pressure+.64f*(1.f-Technique);
+        const bool Direct = !RestartPenalty && Phase==EMatchPhase::SetPiece &&
                             SetPieceType==ESetPieceType::FreeKick && Config.bEnableDirectFreeKick;
         const bool Spot = RestartPenalty && Intent && Config.bEnableStructuredPenalty;
         const float Accuracy = Direct ? SetPlay::Precision(P.Profile) :
@@ -3202,7 +3337,7 @@ namespace YSim
 		const float EffShotPower = 0.75f * P.Profile.ShotPower + 0.25f * P.Profile.FootPower;
         const float ShotSpd =
             (Intent ? ClampF(12.f + .13f * EffShotPower + Power * 8.f, 20.f, 35.f)
-                    : ClampF(23.f + (EffShotPower / 100.f) * 11.5f + Power * 5.0f, 24.f, 38.0f)) *
+                    : ClampF((9.f+.113f*EffShotPower+16.f*Power)*(1.f-.12f*Strain),12.f,37.f)) *
             ClampF(0.90f + 0.10f * P.Profile.ProficiencyMul, 0.88f, 1.05f);
         const float FlightT = Direct ? SetPlay::FlightTime(Range,Power) : Chip ? ClampF(1.32f + .017f * Range, 1.43f, 1.75f)
                                    : std::max(.125f, Range * (1.f + .0057f * Range) / ShotSpd);
@@ -3217,7 +3352,8 @@ namespace YSim
         Vec3 Delta(Offset.X*Cs-Offset.Y*Sn,Offset.X*Sn+Offset.Y*Cs,Elevation-Ball.Pos.Z);
         Ball.Vel=PlanFlight(Delta,Ball.Spin,FlightT,ShotSpd*1.04f);
 
-		if(PrepareStrike(P,Ball,3,Incoming,AimRoll,NearestStrikeOpponent(*this,P),
+		P.ManualStrike=!Intent || (RestartPenalty && Ref.Aimed);
+        if(PrepareStrike(P,Ball,3,Incoming,AimRoll,NearestStrikeOpponent(*this,P),
                          (RestartPenalty||Direct)?ESetPieceType::FreeKick:ESetPieceType::None,RestartPenalty)) return;
         Ball.OwnerIdx = -1;
 		Ball.LastTouchPlayerIdx = P.Index;
@@ -3357,7 +3493,7 @@ namespace YSim
         }
         P.NextTap=.16f;
         P.DecisionTimer=Crowded?0.f:.12f;
-        if (!Crowded && Ball.OwnerIdx == P.Index && !(Config.bHumanControlsHome && P.Team == 0))
+        if (!Crowded && Ball.OwnerIdx == P.Index && !(ControlsPlayer() && P.Team == 0))
         {
             // Follow the open exit after the final touch rather than braking
             // back to half speed while the carrier scans for another pass.
@@ -3514,7 +3650,7 @@ void FSimMatchWorld::ExecuteTackle(FSimPlayer& P, bool bSlide)
 		}
 	}
 
-	void FSimMatchWorld::UpdateGoalkeeperAI(FSimPlayer& GK, float Dt, const FDifficultyParams& Diff, bool Wait)
+	void FSimMatchWorld::UpdateGoalkeeperAI(FSimPlayer& GK, float Dt, const FDifficultyParams& Diff, bool Wait, const FPlayerInputCmd& Cmd)
 	{
 		const float TeamDir = (GK.Team == 0) ? (float)HomeAttackDir : (float)(-HomeAttackDir);
 		const float OwnGoalX = -TeamDir * PitchHalfX;
@@ -3529,37 +3665,76 @@ void FSimMatchWorld::ExecuteTackle(FSimPlayer& P, bool bSlide)
                 AdvanceHandDelivery(GK,Diff.AimNoiseDeg);
                 return;
             }
-			if(GK.HoldTime>0){
-                // ControlDuration is set at the actual catch. Only the
-                // final preparation varies with the next visible outlet.
-                const float Pace = !HistoricalReplay() && GK.HoldTime < .49f && GK.RecoverTime <= 0.f ?
-                    std::max(Ref.HoldSteps > 420 ? 1.f : 0.f, Keeping::DistributionPace(*this, GK, TeamDir)) : 1.f;
-                // An explicit request to keep looking for a teammate can hold
-                // the ball at chest level. The referee keeps a separate clock.
-                if (!Wait || GK.HoldTime>.5f)
-                    GK.HoldTime=std::max(0.f,GK.HoldTime-Dt*Pace);
-                GK.Vel={};
-                const float t=ClampF(GK.GripAge()/.52f,0.f,1.f);
-                if (t > .65f)
+            const bool Player=GK.Team==0 && ControlsPlayer();
+            const bool Manual=QueuedOwner==GK.Index;
+            if (GK.HoldTime>0)
+            {
+                // Catch recovery is physical. The outlet timer is only an AI
+                // decision. A manual keeper stays in hand possession until a
+                // deliberate delivery or a whistle, even with no keys down.
+                if (Player)
+                    GK.HoldTime=std::max(SimFixedDt,GK.HoldTime-Dt);
+                else
                 {
-                    const float Turn = WrapAngle(std::atan2(-.30f * GK.Pos.Y, 18.f * TeamDir) - GK.FacingYawRad);
-                    GK.FacingYawRad = WrapAngle(GK.FacingYawRad + ClampF(Turn, -5.f * Dt, 5.f * Dt));
+                    const float Pace=!HistoricalReplay() && GK.HoldTime<.49f && GK.RecoverTime<=0.f ?
+                        std::max(Ref.HoldSteps>420?1.f:0.f,Keeping::DistributionPace(*this,GK,TeamDir)):1.f;
+                    if (!Wait || GK.HoldTime>.5f) GK.HoldTime=std::max(0.f,GK.HoldTime-Dt*Pace);
+                }
+                const float t=ClampF(GK.GripAge()/.52f,0.f,1.f);
+                const bool Ready=GK.RecoverTime<=0 && GK.ScoopTime<=0 && t>=.78f;
+                if (Player && Ready && !Manual)
+                    MoveWithCatch(GK,Cmd,Dt,TeamDir);
+                else GK.Vel={};
+                if (!Player && t>.65f)
+                {
+                    const float Turn=WrapAngle(std::atan2(-.30f*GK.Pos.Y,18.f*TeamDir)-GK.FacingYawRad);
+                    GK.FacingYawRad=WrapAngle(GK.FacingYawRad+ClampF(Turn,-5.f*Dt,5.f*Dt));
                 }
                 const Vec3 Chest=GK.Pos+Vec3(.32f*std::cos(GK.FacingYawRad),.32f*std::sin(GK.FacingYawRad),1.21f*GK.Profile.HeightM/1.8f);
                 Ball.Pos=GK.ContactBall+(Chest-GK.ContactBall)*(t*t*(3.f-2.f*t));
-                if (GK.HoldTime > 0) return;
-                // Pick the outlet before dropping the ball. PrepareStrike
-                // already accounts for the fall, turn and plant step.
-                GK.DecisionTimer = 0;
+                if (Manual && Ready) GK.HoldTime=0;
+                if (GK.HoldTime>0) return;
+                GK.DecisionTimer=0;
+            }
+            else if (Player && !Manual)
+            {
+                // A back-pass gives the keeper ordinary foot controls.
+                UpdateHumanPlayer(GK,Dt,Cmd);
+                return;
             }
             else
             {
-                if (GK.SettleTime > 0 || Ball.Pos.Z > .48f) return;
-                GK.DecisionTimer -= Dt;
+                if (GK.SettleTime>0 || Ball.Pos.Z>.48f) return;
+                GK.DecisionTimer=Manual?0.f:GK.DecisionTimer-Dt;
             }
 			if (GK.DecisionTimer <= 0.f)
 			{
 				GK.DecisionTimer = 0.55f;
+                if (QueuedOwner==GK.Index)
+                {
+                    QueuedOwner=-1;
+                    const auto Aim=FacingAim(GK,QueuedKick,.43f);
+                    const float Power=QueuedKick.ChargeRatio;
+                    const bool High=QueuedKick.bLobPressed || QueuedKick.bShootPressed;
+                    if (!High && Ref.Holding==GK.Index)
+                    {
+                        FBallChoice Throw;
+                        Throw.Action=EChoice::Pass; Throw.Power=Power;
+                        Throw.Receiver=HandTarget(GK,Aim,Power,false);
+                        Throw.Safety=1.f;
+                        if (Throw.Receiver>=0)
+                        {
+                            Throw.Target=Players[Throw.Receiver].Pos;
+                            if (PrepareHandDelivery(GK,Throw))
+                            {
+                                GK.Distribution.ManualPower=Power;
+                                return;
+                            }
+                        }
+                    }
+                    ExecutePass(GK,Aim,QueuedKick.bThroughPressed,High,Power,1.35f);
+                    return;
+                }
                 const auto Choice = ReadPlay(GK, Diff);
                 if (PrepareHandDelivery(GK,Choice))
                 {

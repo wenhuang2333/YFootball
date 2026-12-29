@@ -1,5 +1,6 @@
 #include "Data/YFootballGameInstance.h"
 #include "Data/FootballVenues.h"
+#include "JsonObjectConverter.h"
 #include "Data/FootballTactics.h"
 #include "Data/FootballTeamSpirit.h"
 #include "YFootball2027Unreal.h"
@@ -29,12 +30,12 @@ void UYFootballGameInstance::SetServerUrl(const FString& Url)
 		Clean = TEXT("http://") + Clean;
 	}
 	Backend.BaseUrl = Clean;
-	Backend.SaveSessionMeta();
 }
 
 FString UYFootballGameInstance::GetConnStatusLabel() const
 {
-	switch (ConnState)
+	if (IsLocalCareer()) return TEXT("存档管理");
+    switch (ConnState)
 	{
 	case EAuthConnState::Connecting:             return TEXT("连接中…");
 	case EAuthConnState::Online:                 return TEXT("在线已同步");
@@ -47,84 +48,14 @@ FString UYFootballGameInstance::GetConnStatusLabel() const
 
 void UYFootballGameInstance::ProbeServerAndRestoreSession()
 {
-#if WITH_EDITOR
-	if (FParse::Param(FCommandLine::Get(), TEXT("YFUseStarterDB")))
-	{
-		ConnState = EAuthConnState::UnauthenticatedOffline;
-		UE_LOG(LogYFootball, Log, TEXT("ProbeServer skipped due to -YFUseStarterDB (editor preview mode)"));
-		return;
-	}
-#endif
-	FString SavedUrl, SavedTok, SavedUser, SavedClub;
-	const bool bHasSavedSession = Backend.LoadSessionMeta(SavedUrl, SavedTok, SavedUser, SavedClub);
-	Backend.BaseUrl = SavedUrl;
-	Backend.AuthToken = SavedTok;
-	Backend.LoggedInUser = SavedUser;
-	Backend.LoggedInClubName = SavedClub;
-	ConnState = EAuthConnState::Connecting;
-	LastOnlineError = FBackendErrorInfo();
-
-	// Allow command-line override for automated test verification
-	FString CmdUrl;
-	if (FParse::Value(FCommandLine::Get(), TEXT("YFServer="), CmdUrl) && !CmdUrl.IsEmpty())
-	{
-		SetServerUrl(CmdUrl);
-	}
-
-	TWeakObjectPtr<UYFootballGameInstance> WeakSelf(this);
-	Backend.RequestJSON(TEXT("GET"), TEXT("/api/v1/meta"), nullptr, FYFHttpCallback::CreateLambda(
-		[WeakSelf, bHasSavedSession, SavedUser, SavedTok](bool bOk, int32 Code, TSharedPtr<FJsonObject> Obj)
-		{
-			if (!WeakSelf.IsValid()) return;
-			UYFootballGameInstance* Self = WeakSelf.Get();
-			Self->bServerReachable = bOk;
-			UE_LOG(LogYFootball, Log, TEXT("ProbeServer: ok=%d code=%d"), bOk ? 1 : 0, Code);
-			if (Self->IsAuthenticated())
-			{
-				Self->OnDataUpdated.Broadcast();
-				return;
-			}
-			if (!bOk)
-			{
-				Self->LastOnlineError.bHasError = true;
-				Self->LastOnlineError.StatusCode = Code;
-				Self->LastOnlineError.Title = TEXT("无法连接游戏服务器");
-				Self->LastOnlineError.Message = FFootballBackendClient::TranslateErrorToFriendlyCN(Code, TEXT(""));
-				Self->LastOnlineError.ActionHint = TEXT("");
-				if (bHasSavedSession && Self->Backend.HasClubSnapshot(SavedUser))
-				{
-					Self->LoadLocalClubCache(SavedUser);
-					Self->ConnState = EAuthConnState::OfflineCached;
-				}
-				else
-				{
-					Self->ConnState = EAuthConnState::UnauthenticatedOffline;
-				}
-				Self->OnDataUpdated.Broadcast();
-				return;
-			}
-			if (Obj.IsValid())
-			{
-				double CatVer = 0;
-				Obj->TryGetNumberField(TEXT("catalog_version"), CatVer);
-				Self->ServerCatalogVersion = (int64)CatVer;
-				Obj->TryGetStringField(TEXT("server_now"), Self->ServerNowStr);
-			}
-			if (bHasSavedSession && !SavedTok.IsEmpty())
-			{
-				Self->FetchPlayerStateFromServer();
-			}
-			else if (!Self->IsAuthenticated())
-			{
-				Self->ConnState = EAuthConnState::UnauthenticatedOnline;
-				Self->OnDataUpdated.Broadcast();
-			}
-		}));
+    if (IsOnline() && !bIsSyncing && !bSavingState && InFlightReport.IsEmpty()) FetchPlayerStateFromServer();
 }
 
 void UYFootballGameInstance::LoginPlayer(const FString& Username, const FString& Password, const FString& ServerUrl)
 {
-	if (!ServerUrl.IsEmpty()) SetServerUrl(ServerUrl);
+	if (IsAuthenticated() || bIsSyncing) return;
+    LogoutPlayer();
+    if (!ServerUrl.IsEmpty()) SetServerUrl(ServerUrl);
 	bIsSyncing = true;
 	LastOnlineError = FBackendErrorInfo();
 	TSharedPtr<FJsonObject> Body = MakeShared<FJsonObject>();
@@ -138,7 +69,8 @@ void UYFootballGameInstance::LoginPlayer(const FString& Username, const FString&
 			if (!WeakSelf.IsValid()) return;
 			UYFootballGameInstance* Self = WeakSelf.Get();
 			Self->bIsSyncing = false;
-			if (!bOk || !Obj.IsValid())
+			FString Token;
+            if (!bOk || !Obj.IsValid() || !Obj->TryGetStringField(TEXT("token"),Token) || Token.IsEmpty() || !Obj->HasTypedField<EJson::Object>(TEXT("user")))
 			{
 				FString ErrMsg;
 				if (Obj.IsValid()) Obj->TryGetStringField(TEXT("error"), ErrMsg);
@@ -151,7 +83,7 @@ void UYFootballGameInstance::LoginPlayer(const FString& Username, const FString&
 				return;
 			}
 			Self->bServerReachable = true;
-			Obj->TryGetStringField(TEXT("token"), Self->Backend.AuthToken);
+			Self->Backend.AuthToken=Token;
 			const TSharedPtr<FJsonObject>* UserObj = nullptr;
 			if (Obj->TryGetObjectField(TEXT("user"), UserObj) && UserObj && UserObj->IsValid())
 			{
@@ -187,8 +119,7 @@ void UYFootballGameInstance::LoginPlayer(const FString& Username, const FString&
 			}
 			Self->ParseEventProgress(Obj);
 			Self->ConnState = EAuthConnState::Online;
-			Self->Backend.SaveSessionMeta();
-			Self->SaveLocalClubCache();
+			Self->LastCareerSave=Self->SerializeClubStateJson();
 			Self->RefreshServerPools();
 			Self->RefreshServerEvents();
             Self->RetryEventResults();
@@ -200,7 +131,9 @@ void UYFootballGameInstance::LoginPlayer(const FString& Username, const FString&
 
 void UYFootballGameInstance::RegisterPlayer(const FString& Username, const FString& Password, const FString& ClubName, const FString& ServerUrl, FString Venue)
 {
-	if (!ServerUrl.IsEmpty()) SetServerUrl(ServerUrl);
+	if (IsAuthenticated() || bIsSyncing) return;
+    LogoutPlayer();
+    if (!ServerUrl.IsEmpty()) SetServerUrl(ServerUrl);
 	bIsSyncing = true;
 	LastOnlineError = FBackendErrorInfo();
 	TSharedPtr<FJsonObject> Body = MakeShared<FJsonObject>();
@@ -216,7 +149,8 @@ void UYFootballGameInstance::RegisterPlayer(const FString& Username, const FStri
 			if (!WeakSelf.IsValid()) return;
 			UYFootballGameInstance* Self = WeakSelf.Get();
 			Self->bIsSyncing = false;
-			if (!bOk || !Obj.IsValid())
+			FString Token;
+            if (!bOk || !Obj.IsValid() || !Obj->TryGetStringField(TEXT("token"),Token) || Token.IsEmpty() || !Obj->HasTypedField<EJson::Object>(TEXT("user")))
 			{
 				FString ErrMsg;
 				if (Obj.IsValid()) Obj->TryGetStringField(TEXT("error"), ErrMsg);
@@ -228,7 +162,7 @@ void UYFootballGameInstance::RegisterPlayer(const FString& Username, const FStri
 				return;
 			}
 			Self->bServerReachable = true;
-			Obj->TryGetStringField(TEXT("token"), Self->Backend.AuthToken);
+			Self->Backend.AuthToken=Token;
 			const TSharedPtr<FJsonObject>* UserObj = nullptr;
 			if (Obj->TryGetObjectField(TEXT("user"), UserObj) && UserObj && UserObj->IsValid())
 			{
@@ -241,7 +175,6 @@ void UYFootballGameInstance::RegisterPlayer(const FString& Username, const FStri
 			}
 			Self->HomeVenue = YFVenues::Get(Venue).Id;
 			Self->ConnState = EAuthConnState::Online;
-			Self->Backend.SaveSessionMeta();
 			Self->RefreshServerPools();
 			Self->RefreshServerEvents();
             Self->RetryEventResults();
@@ -252,13 +185,35 @@ void UYFootballGameInstance::RegisterPlayer(const FString& Username, const FStri
 
 void UYFootballGameInstance::LogoutPlayer()
 {
-	if (!Backend.AuthToken.IsEmpty())
-	{
+	if (IsLocalCareer() && bClubSelected && !WriteCareer())
+    {
+        OnAuthCompleted.Broadcast(false,TEXT("存档写入失败，请检查磁盘空间"));
+        return;
+    }
+    if (IsOnline() && !Backend.AuthToken.IsEmpty())
+    {
 		Backend.RequestJSON(TEXT("POST"), TEXT("/api/v1/auth/logout"), nullptr, FYFHttpCallback());
 	}
 	HomeVenue = TEXT("old_trafford");
-	Backend.ClearSessionMeta();
-	ServerPools.Reset();
+	MatchRequestTicks=0; ServerStateRevision=1; VenuePasses.Reset(); ExchangeNotice.Reset();
+    Backend.RequestScope=MakeShared<int32>(0);
+    Backend.bBlockNetwork=false;
+    Backend.LoggedInUser.Reset(); Backend.LoggedInClubName.Reset(); Backend.AuthToken.Reset();
+    LocalFile.Reset(); LocalStamp={};
+    LastCareerSave.Reset(); FirstWinTen.Reset();
+    bClubSelected=bClubLocked=bIsSyncing=bSavingState=bRepeatSave=false;
+    UserClubId.Reset(); UserLeagueId=TEXT("113"); UserClubNumericId=1;
+    UserClubNameCN=TEXT("未选定俱乐部"); UserCompBadge.Reset();
+    LastMatchReport={}; bHasPendingMatchSummary=false;
+    PendingEventId.Reset(); PendingStageId.Reset();
+    UserCupFixtures.Reset(); ActiveUserCups.Reset();
+    CalendarDayOfSeason=1; CurrentRoundIndex=0; SeasonYear=2026;
+    StadiumLevel=1; TicketPriceEur=24; BalanceEur=380000;
+    GachaZonePityCount=GachaFiveStarPityCount=0;
+    Academies.Reset(); Loans.Reset(); Sponsors.Reset(); Tactics={}; MonthlyPrice=42; SeasonPrice=342; CupPlayedToday=0;
+    CardTextureCache.Reset();
+    LoadStarterDatabase(); InitStarterClubState();
+    ServerPools.Reset();
 	ServerEvents.Reset();
 	ServerCards.Reset();
     EventSyncStatus.Reset();
@@ -270,6 +225,7 @@ void UYFootballGameInstance::LogoutPlayer()
 
 void UYFootballGameInstance::FetchPlayerStateFromServer()
 {
+    if (!IsOnline()) return;
 	bIsSyncing = true;
 	TWeakObjectPtr<UYFootballGameInstance> WeakSelf(this);
 	Backend.RequestJSON(TEXT("GET"), TEXT("/api/v1/player/state"), nullptr, FYFHttpCallback::CreateLambda(
@@ -283,23 +239,17 @@ void UYFootballGameInstance::FetchPlayerStateFromServer()
 				if (Code == 401)
 				{
 					Self->bServerReachable = true;
-					Self->Backend.ClearSessionMeta();
+					Self->Backend.AuthToken.Reset();
 					Self->ConnState = EAuthConnState::UnauthenticatedOnline;
 					Self->LastOnlineError = { true, TEXT("登录已过期"), TEXT("请重新登录账号以继续查看俱乐部数据。"), TEXT(""), 401 };
 				}
-				else if (!Self->Backend.LoggedInUser.IsEmpty() && Self->Backend.HasClubSnapshot(Self->Backend.LoggedInUser))
-				{
-					Self->bServerReachable = false;
-					Self->LoadLocalClubCache(Self->Backend.LoggedInUser);
-					Self->ConnState = EAuthConnState::OfflineCached;
-					Self->LastOnlineError = { true, TEXT("已切换到离线模式"), FFootballBackendClient::TranslateErrorToFriendlyCN(Code, TEXT("")), TEXT(""), Code };
-				}
 				else
-				{
-					Self->bServerReachable = false;
-					Self->ConnState = EAuthConnState::UnauthenticatedOffline;
-				}
-				Self->OnDataUpdated.Broadcast();
+                {
+                    Self->bServerReachable=false;
+                    Self->ConnState=EAuthConnState::UnauthenticatedOffline;
+                    Self->OnAuthCompleted.Broadcast(false,TEXT("无法同步账号，请联网重新登录"));
+                }
+                Self->OnDataUpdated.Broadcast();
 				return;
 			}
 			Self->bServerReachable = true;
@@ -321,12 +271,12 @@ void UYFootballGameInstance::FetchPlayerStateFromServer()
 				bool bInit = false;
 				(*CsObj)->TryGetBoolField(TEXT("initialized"), bInit);
 				if (bInit) Self->ApplyClubStateJsonObj(*CsObj);
-				else Self->PushPlayerStateToServer();
+
 			}
 			Self->ParseEventProgress(Obj);
 			Self->ConnState = EAuthConnState::Online;
 			Self->LastOnlineError = FBackendErrorInfo();
-			Self->SaveLocalClubCache();
+			Self->LastCareerSave=Self->SerializeClubStateJson();
 			Self->RefreshServerPools();
 			Self->RefreshServerEvents();
             Self->RetryEventResults();
@@ -336,9 +286,13 @@ void UYFootballGameInstance::FetchPlayerStateFromServer()
 
 void UYFootballGameInstance::PushPlayerStateToServer()
 {
-	if (!IsOnline() || Backend.AuthToken.IsEmpty()) return;
-	TSharedPtr<FJsonObject> Wrapper = MakeShared<FJsonObject>();
+	if (!IsOnline() || Backend.AuthToken.IsEmpty() || !bClubSelected) return;
+    if (bSavingState || bIsSyncing || !InFlightReport.IsEmpty()) {bRepeatSave=true; return;}
+    bSavingState=true;
+    LastCareerSave=SerializeClubStateJson();
+    TSharedPtr<FJsonObject> Wrapper = MakeShared<FJsonObject>();
 	Wrapper->SetObjectField(TEXT("club_state"), BuildClubStateJsonObj());
+    Wrapper->SetNumberField(TEXT("revision"),ServerStateRevision);
 
 	TWeakObjectPtr<UYFootballGameInstance> WeakSelf(this);
 	Backend.RequestJSON(TEXT("PUT"), TEXT("/api/v1/player/state"), Wrapper, FYFHttpCallback::CreateLambda(
@@ -346,25 +300,28 @@ void UYFootballGameInstance::PushPlayerStateToServer()
 		{
 			if (!WeakSelf.IsValid()) return;
 			UYFootballGameInstance* Self = WeakSelf.Get();
-			if (bOk && Obj.IsValid())
-			{
-				double Rev = Self->ServerStateRevision;
-				Obj->TryGetNumberField(TEXT("revision"), Rev);
-				Self->ServerStateRevision = (int32)Rev;
-				Self->LastOnlineError = FBackendErrorInfo();
-			}
-			else if (Code == 0)
-			{
-				Self->bServerReachable = false;
-				Self->ConnState = EAuthConnState::OfflineCached;
-				Self->LastOnlineError = { true, TEXT("与服务器断开"), TEXT("已保存至本地缓存。"), TEXT(""), 0 };
-				Self->OnDataUpdated.Broadcast();
-			}
-		}));
+			Self->bSavingState=false;
+            if (bOk && Obj)
+            {
+                Obj->TryGetNumberField(TEXT("revision"),Self->ServerStateRevision);
+                if (!Self->bRepeatSave) Obj->TryGetStringField(TEXT("first_win_ten"),Self->FirstWinTen);
+                Self->LastOnlineError={};
+                if (Self->bRepeatSave) {Self->bRepeatSave=false; Self->FlushCareer();}
+                if(!Self->bSavingState) Self->RetryEventResults();
+            }
+            else
+            {
+                Self->ConnState=EAuthConnState::UnauthenticatedOffline;
+                Self->LastOnlineError={true,TEXT("云端存档未确认"),TEXT("请重新登录同步账号"),TEXT(""),Code};
+                Self->OnAuthCompleted.Broadcast(false,TEXT("云端存档未确认，请重新登录"));
+            }
+            Self->OnDataUpdated.Broadcast();
+        }));
 }
 
 void UYFootballGameInstance::RefreshServerPools()
 {
+    if (!IsOnline()) return;
 	TWeakObjectPtr<UYFootballGameInstance> WeakSelf(this);
 	Backend.RequestJSON(TEXT("GET"), TEXT("/api/v1/pools"), nullptr, FYFHttpCallback::CreateLambda(
 		[WeakSelf](bool bOk, int32 Code, TSharedPtr<FJsonObject> Obj)
@@ -417,7 +374,8 @@ void UYFootballGameInstance::RefreshServerPools()
 							TO->TryGetStringField(TEXT("name"), T.Name);
 							TO->TryGetStringField(TEXT("series"), T.Series);
 							TO->TryGetStringField(TEXT("pos"), T.Pos);
-							TO->TryGetStringField(TEXT("art_url"), T.ArtUrl);
+							FString Key; TO->TryGetStringField(TEXT("art_key"),Key);
+                    T.CardFile=Self->ResolveCardFile(T.Series,Key,0,FString());
 							if (TO->TryGetNumberField(TEXT("ovr"), Num)) T.OVR = (int32)Num;
 							if (TO->TryGetNumberField(TEXT("prob_units"), Num)) T.ProbUnits = (int32)Num;
 							Info.Targets.Add(T);
@@ -432,6 +390,7 @@ void UYFootballGameInstance::RefreshServerPools()
 
 void UYFootballGameInstance::RefreshServerEvents()
 {
+    if (!IsOnline()) return;
 	TWeakObjectPtr<UYFootballGameInstance> WeakSelf(this);
 	Backend.RequestJSON(TEXT("GET"), TEXT("/api/v1/events"), nullptr, FYFHttpCallback::CreateLambda(
 		[WeakSelf](bool bOk, int32 Code, TSharedPtr<FJsonObject> Obj)
@@ -476,6 +435,7 @@ void UYFootballGameInstance::RefreshServerEvents()
 
 void UYFootballGameInstance::FetchServerEventDetail(const FString& EventId)
 {
+    if (!IsOnline()) return;
 	if (EventId.IsEmpty()) return;
 	TWeakObjectPtr<UYFootballGameInstance> WeakSelf(this);
 	Backend.RequestJSON(TEXT("GET"), TEXT("/api/v1/events/") + EventId, nullptr, FYFHttpCallback::CreateLambda(
@@ -528,6 +488,7 @@ void UYFootballGameInstance::FetchServerEventDetail(const FString& EventId)
 
 void UYFootballGameInstance::SearchServerCards(const FString& Query, const FString& Series, int32 Page)
 {
+    if (!IsOnline()) return;
 	FString Url = FString::Printf(TEXT("/api/v1/cards?page=%d&limit=18&q=%s"), Page, *FGenericPlatformHttp::UrlEncode(Query));
 	if (!Series.IsEmpty() && Series != TEXT("全部"))
 	{
@@ -564,7 +525,8 @@ void UYFootballGameInstance::SearchServerCards(const FString& Query, const FStri
 					O->TryGetStringField(TEXT("club"), C.Club);
 					O->TryGetStringField(TEXT("pos"), C.Pos);
 					O->TryGetStringField(TEXT("source_kind"), C.SourceKind);
-					O->TryGetStringField(TEXT("thumb_url"), C.ThumbUrl);
+					FString Key; O->TryGetStringField(TEXT("art_key"),Key);
+                    C.CardFile=Self->ResolveCardFile(C.Series,Key,0,FString());
 					double N = 0;
 					if (O->TryGetNumberField(TEXT("ovr"), N)) C.OVR = (int32)N;
 					if (O->TryGetNumberField(TEXT("stars"), N)) C.Stars = (int32)N;
@@ -577,27 +539,29 @@ void UYFootballGameInstance::SearchServerCards(const FString& Query, const FStri
 
 void UYFootballGameInstance::PullGachaAsync(const FString& PoolId, int32 PullCount, EFootballZone TargetZone)
 {
-	if (!IsOnline())
+	if (!IsOnline() || !bClubSelected || bSavingState || bIsSyncing || !InFlightReport.IsEmpty())
 	{
 		TArray<FGachaPullResult> Empty;
-		OnGachaCompleted.Broadcast(false, Empty, TEXT("离线无法招募"));
+		OnGachaCompleted.Broadcast(false, Empty, TEXT("请等待联网同步完成"));
 		return;
 	}
 	const TCHAR* ZName = (TargetZone == EFootballZone::ATT) ? TEXT("ATT") : (TargetZone == EFootballZone::MID ? TEXT("MID") : (TargetZone == EFootballZone::DEF ? TEXT("DEF") : TEXT("GK")));
 	TSharedPtr<FJsonObject> Body = MakeShared<FJsonObject>();
 	Body->SetStringField(TEXT("pool_id"), PoolId);
+    Body->SetBoolField(TEXT("free_only"),PoolId==TEXT("normal") && PullCount==10 && HasFreeTen());
 	Body->SetNumberField(TEXT("count"), PullCount);
 	Body->SetStringField(TEXT("zone"), ZName);
 	Body->SetStringField(TEXT("idempotency_key"), FGuid::NewGuid().ToString(EGuidFormats::Digits));
 
-	// Push latest client club balance/owned snapshot? Only server-authoritative pull!
+	bIsSyncing=true;
 	TWeakObjectPtr<UYFootballGameInstance> WeakSelf(this);
 	Backend.RequestJSON(TEXT("POST"), TEXT("/api/v1/gacha/pull"), Body, FYFHttpCallback::CreateLambda(
 		[WeakSelf](bool bOk, int32 Code, TSharedPtr<FJsonObject> Obj)
 		{
 			if (!WeakSelf.IsValid()) return;
 			UYFootballGameInstance* Self = WeakSelf.Get();
-			TArray<FGachaPullResult> Out;
+			Self->bIsSyncing=false;
+            TArray<FGachaPullResult> Out;
 			if (!bOk || !Obj.IsValid())
 			{
 				FString ErrMsg;
@@ -605,14 +569,15 @@ void UYFootballGameInstance::PullGachaAsync(const FString& PoolId, int32 PullCou
 				if (Code == 0)
 				{
 					Self->bServerReachable = false;
-					Self->ConnState = EAuthConnState::OfflineCached;
+					Self->ConnState = EAuthConnState::UnauthenticatedOffline;
 				}
 				Self->OnGachaCompleted.Broadcast(false, Out, FFootballBackendClient::TranslateErrorToFriendlyCN(Code, ErrMsg));
 				Self->OnDataUpdated.Broadcast();
 				return;
 			}
 			double N = 0;
-			if (Obj->TryGetNumberField(TEXT("balance_eur"), N)) Self->BalanceEur = (int64)N;
+			Obj->TryGetStringField(TEXT("first_win_ten"),Self->FirstWinTen);
+            if (Obj->TryGetNumberField(TEXT("balance_eur"), N)) Self->BalanceEur = (int64)N;
 			if (Obj->TryGetNumberField(TEXT("zone_pity"), N)) Self->GachaZonePityCount = (int32)N;
 			if (Obj->TryGetNumberField(TEXT("five_star_pity"), N)) Self->GachaFiveStarPityCount = (int32)N;
 			if (Obj->TryGetNumberField(TEXT("revision"), N)) Self->ServerStateRevision = (int32)N;
@@ -639,7 +604,7 @@ void UYFootballGameInstance::PullGachaAsync(const FString& PoolId, int32 PullCou
 						{
 							const bool bMatch = !Res.Player.ServerCardId.IsEmpty()
 								? Self->OwnedPlayers[k].ServerCardId == Res.Player.ServerCardId
-								: Self->OwnedPlayers[k].Id == Res.Player.Id;
+								: Self->OwnedPlayers[k].ServerCardId.IsEmpty() && Self->OwnedPlayers[k].Id == Res.Player.Id && Self->OwnedPlayers[k].NameCN == Res.Player.NameCN;
 							if (bMatch) { ExistingIdx = k; break; }
 						}
 						if (ExistingIdx != INDEX_NONE)
@@ -656,8 +621,9 @@ void UYFootballGameInstance::PullGachaAsync(const FString& PoolId, int32 PullCou
 					Out.Add(Res);
 				}
 			}
-			Self->SaveLocalClubCache();
-			Self->OnGachaCompleted.Broadcast(true, Out, FString::Printf(TEXT("招募完成，共获得 %d 张球员卡"), Out.Num()));
+			Self->EnsureSquadIntegrity();
+            if (Self->bRepeatSave) {Self->bRepeatSave=false; Self->FlushCareer();}
+            Self->OnGachaCompleted.Broadcast(true, Out, FString::Printf(TEXT("招募完成，共获得 %d 张球员卡"), Out.Num()));
 			Self->OnDataUpdated.Broadcast();
 		}));
 }
@@ -683,6 +649,7 @@ static FMatchSettlementReport ReadLastResult(const TSharedPtr<FJsonObject>& Stat
     if ((*Last)->TryGetNumberField(TEXT("possession"),Number)) Report.HomePossessionPct=float(Number);
     if ((*Last)->TryGetNumberField(TEXT("revenue"),Number)) Report.MatchRevenueEur=int64(Number);
     (*Last)->TryGetBoolField(TEXT("quick"),Report.bWasQuickSim);
+    (*Last)->TryGetBoolField(TEXT("forfeit"),Report.bForfeit);
     return Report;
 }
 
@@ -752,8 +719,9 @@ FString UYFootballGameInstance::PendingResultFolder() const
 
 void UYFootballGameInstance::RetryEventResults()
 {
+    if (!IsOnline()) return;
     const FString Folder = PendingResultFolder();
-    if (!InFlightReport.IsEmpty()) return;
+    if (!InFlightReport.IsEmpty() || bSavingState || bIsSyncing) return;
     auto& Files = IFileManager::Get();
     TArray<FString> Pending;
     Files.FindFiles(Pending, *FPaths::Combine(Folder,TEXT("*.json")), true, false);
@@ -839,7 +807,8 @@ void UYFootballGameInstance::RetryEventResults()
             if (Rev >= Self->ServerStateRevision)
             {
                 Self->ServerStateRevision = int32(Rev);
-                if (Obj->TryGetNumberField(TEXT("balance_eur"),Balance)) Self->BalanceEur = int64(Balance);
+                Obj->TryGetStringField(TEXT("first_win_ten"),Self->FirstWinTen);
+            if (Obj->TryGetNumberField(TEXT("balance_eur"),Balance)) Self->BalanceEur = int64(Balance);
                 const TSharedPtr<FJsonObject>* Progress = nullptr;
                 if (Obj->TryGetObjectField(TEXT("event_progress"),Progress))
                 {
@@ -856,6 +825,7 @@ void UYFootballGameInstance::RetryEventResults()
             Self->EventSyncStatus = !Moved ? TEXT("已结算，赛报待归档") :
                 Passed ? TEXT("活动关卡已通过") : TEXT("活动关卡未通过");
             if (Moved) Self->RetryEventResults();
+            if (Self->bRepeatSave && Self->InFlightReport.IsEmpty()) {Self->bRepeatSave=false; Self->FlushCareer();}
             Self->OnDataUpdated.Broadcast();
         }));
         return;
@@ -888,7 +858,9 @@ void UYFootballGameInstance::ApplyServerPlayerCard(const TSharedPtr<FJsonObject>
 	if (Obj->TryGetNumberField(TEXT("ovr"), N)) C.OVR = (int32)N;
 	if (Obj->TryGetNumberField(TEXT("star"), N)) C.Star = (int32)N;
 	Obj->TryGetStringField(TEXT("card_file"), C.CardFile);
-	Obj->TryGetStringField(TEXT("art_url"), C.ArtUrl);
+	C.ArtKey.Reset();
+    if (!IsLocalCareer() && !C.ServerCardId.IsEmpty()) Obj->TryGetStringField(TEXT("art_key"),C.ArtKey);
+    C.CardFile=ResolveCardFile(C.Series,C.ArtKey,C.Id,C.CardFile);
 	if (Obj->TryGetNumberField(TEXT("energy"), N)) C.Energy = (float)N;
 	if (Obj->TryGetNumberField(TEXT("season_apps"), N)) C.SeasonApps = FMath::Max(0,int32(N));
 	if (Obj->TryGetNumberField(TEXT("season_assists"), N)) C.SeasonAssists = FMath::Max(0,int32(N));
@@ -980,6 +952,25 @@ TSharedPtr<FJsonObject> UYFootballGameInstance::BuildClubStateJsonObj() const
 {
 	TSharedPtr<FJsonObject> O = MakeShared<FJsonObject>();
 	O->SetBoolField(TEXT("initialized"), true);
+    if (IsLocalCareer()) O->SetNumberField(TEXT("local_version"),1);
+    O->SetStringField(TEXT("first_win_ten"),FirstWinTen);
+    auto Pack=[&](const TCHAR* Key,const auto& Rows){
+        TArray<TSharedPtr<FJsonValue>> Items;
+        for (const auto& Item:Rows) Items.Add(MakeShared<FJsonValueObject>(FJsonObjectConverter::UStructToJsonObject(Item)));
+        O->SetArrayField(Key,Items);
+    };
+    O->SetNumberField(TEXT("sponsor_seed"),PartnerSeed);
+    O->SetNumberField(TEXT("sponsor_year"),SeasonYear);
+    TArray<TSharedPtr<FJsonValue>> Invites;
+    for (int I:SponsorInvites) Invites.Add(MakeShared<FJsonValueNumber>(I));
+    O->SetArrayField(TEXT("sponsor_invites"),Invites);
+    TArray<FSponsorSlot> Deals;
+    for (const auto& S:Sponsors) if (S.bSigned || S.Rounds) Deals.Add(S);
+    Pack(TEXT("sponsors"),Deals);
+    Pack(TEXT("fixture_results"),LeagueFixtures);
+    Pack(TEXT("league_table"),LeagueClubs);
+    Pack(TEXT("loans"),Loans); Pack(TEXT("academies"),Academies);
+    O->SetObjectField(TEXT("club_tactics"),FJsonObjectConverter::UStructToJsonObject(Tactics));
 	O->SetBoolField(TEXT("club_selected"), bClubSelected);
 	O->SetBoolField(TEXT("club_locked"), bClubLocked);
 	O->SetStringField(TEXT("user_club_id"), UserClubId);
@@ -989,6 +980,9 @@ TSharedPtr<FJsonObject> UYFootballGameInstance::BuildClubStateJsonObj() const
 	O->SetStringField(TEXT("user_club_name_cn"), UserClubNameCN);
 	O->SetNumberField(TEXT("balance_eur"), (double)BalanceEur);
 	O->SetStringField(TEXT("home_venue"), HomeVenue);
+    TArray<TSharedPtr<FJsonValue>> Passes;
+    for (const auto& Key:VenuePasses) Passes.Add(MakeShared<FJsonValueString>(Key));
+    O->SetArrayField(TEXT("venue_passes"),Passes);
 	O->SetNumberField(TEXT("stadium_level"), StadiumLevel);
 	O->SetNumberField(TEXT("ticket_price_eur"), TicketPriceEur);
 	O->SetNumberField(TEXT("season_year"), SeasonYear);
@@ -1015,6 +1009,7 @@ TSharedPtr<FJsonObject> UYFootballGameInstance::BuildClubStateJsonObj() const
         Last->SetNumberField(TEXT("possession"),R.HomePossessionPct);
         Last->SetNumberField(TEXT("revenue"),double(R.MatchRevenueEur));
         Last->SetBoolField(TEXT("quick"),R.bWasQuickSim);
+        Last->SetBoolField(TEXT("forfeit"),R.bForfeit);
         O->SetObjectField(TEXT("last_match"),Last);
     }
 	O->SetNumberField(TEXT("total_matches_won"), TotalMatchesWon);
@@ -1040,7 +1035,9 @@ TSharedPtr<FJsonObject> UYFootballGameInstance::BuildClubStateJsonObj() const
 	O->SetNumberField(TEXT("coach_id"), ActiveCoachId);
 	O->SetNumberField(TEXT("zone_pity"), GachaZonePityCount);
 	O->SetNumberField(TEXT("five_star_pity"), GachaFiveStarPityCount);
-	O->SetBoolField(TEXT("commercial_assistant_auto"), bCommercialAssistantAuto);
+	O->SetNumberField(TEXT("month_price"),MonthlyPrice);
+    O->SetNumberField(TEXT("season_price"),SeasonPrice);
+    O->SetNumberField(TEXT("cups_today"),CupPlayedToday);
 
 	TArray<TSharedPtr<FJsonValue>> OwnedArr;
 	for (const auto& P : OwnedPlayers)
@@ -1065,8 +1062,8 @@ TSharedPtr<FJsonObject> UYFootballGameInstance::BuildClubStateJsonObj() const
 		PO->SetStringField(TEXT("foot"), P.bLeftFoot ? TEXT("L") : TEXT("R"));
 		PO->SetNumberField(TEXT("ovr"), P.OVR);
 		PO->SetNumberField(TEXT("star"), P.Star);
-		PO->SetStringField(TEXT("card_file"), P.CardFile);
-		PO->SetStringField(TEXT("art_url"), P.ArtUrl);
+		PO->SetStringField(TEXT("card_file"), P.CardFile.StartsWith(TEXT("@")) ? FString() : P.CardFile);
+		if (!P.ArtKey.IsEmpty()) PO->SetStringField(TEXT("art_key"), P.ArtKey);
 		PO->SetNumberField(TEXT("energy"), P.Energy);
 		PO->SetNumberField(TEXT("level"), P.Level);
 		PO->SetNumberField(TEXT("fame"), P.Fame);
@@ -1151,6 +1148,8 @@ void UYFootballGameInstance::ApplyClubStateJsonObj(const TSharedPtr<FJsonObject>
 {
 	if (!O.IsValid()) return;
 	LastMatchReport=ReadLastResult(O);
+    FirstWinTen.Reset();
+    O->TryGetStringField(TEXT("first_win_ten"),FirstWinTen);
     const int32 PreviousYear = SeasonYear, PreviousDay = CalendarDayOfSeason;
 	const ESeasonWeather PreviousWeather = CurrentWeather;
 	O->TryGetStringField(TEXT("user_club_name_cn"), UserClubNameCN);
@@ -1159,12 +1158,26 @@ void UYFootballGameInstance::ApplyClubStateJsonObj(const TSharedPtr<FJsonObject>
 	FString VenueId;
 	O->TryGetStringField(TEXT("home_venue"), VenueId);
 	HomeVenue = YFVenues::Get(VenueId).Id;
-	const FString PreviousClub = UserClubId;
+    VenuePasses.Reset();
+    ExchangeNotice.Reset();
+    const TArray<TSharedPtr<FJsonValue>>* Passes=nullptr;
+    if (O->TryGetArrayField(TEXT("venue_passes"),Passes))
+        for (const auto& Entry:*Passes)
+        {
+            FString Key;
+            if (Entry->TryGetString(Key) && YFVenues::Get(Key).Id==Key) VenuePasses.AddUnique(Key);
+        }
+    const FString PreviousClub = UserClubId;
 	O->TryGetStringField(TEXT("user_club_id"), UserClubId);
 	O->TryGetStringField(TEXT("user_league_id"), UserLeagueId);
 	O->TryGetStringField(TEXT("user_league_cn"), UserLeagueCN);
 	O->TryGetStringField(TEXT("user_comp_badge"), UserCompBadge);
 	if (!UserClubId.IsEmpty()) UserClubNumericId = FCString::Atoi(*UserClubId);
+    if (bClubSelected) {
+        bClubLocked=true;
+        FString Lock=YFVenues::Locked(UserClubNumericId);
+        if (!Lock.IsEmpty()) HomeVenue=Lock;
+    }
 	double N = 0;
 	if (O->TryGetNumberField(TEXT("balance_eur"), N)) BalanceEur = (int64)N;
 	if (O->TryGetNumberField(TEXT("stadium_level"), N)) StadiumLevel = FMath::Clamp((int32)N, 1, 10);
@@ -1182,7 +1195,8 @@ void UYFootballGameInstance::ApplyClubStateJsonObj(const TSharedPtr<FJsonObject>
 	if (O->TryGetNumberField(TEXT("total_matches_won"), N)) TotalMatchesWon = FMath::Max(0, (int32)N);
 	if (O->TryGetNumberField(TEXT("total_matches_drawn"), N)) TotalMatchesDrawn = FMath::Max(0, (int32)N);
 	if (O->TryGetNumberField(TEXT("total_matches_lost"), N)) TotalMatchesLost = FMath::Max(0, (int32)N);
-	if (O->TryGetNumberField(TEXT("win_streak"), N)) ClubSpiritState.WinStreak = FMath::Max(0, (int32)N);
+	ClubSpiritState={};
+    if (O->TryGetNumberField(TEXT("win_streak"), N)) ClubSpiritState.WinStreak = FMath::Max(0, (int32)N);
 	if (O->TryGetNumberField(TEXT("loss_streak"), N)) ClubSpiritState.LossStreak = FMath::Max(0, (int32)N);
 	const TArray<TSharedPtr<FJsonValue>>* SpArr = nullptr;
 	if (O->TryGetArrayField(TEXT("active_spirits"), SpArr))
@@ -1205,12 +1219,37 @@ void UYFootballGameInstance::ApplyClubStateJsonObj(const TSharedPtr<FJsonObject>
 	if (bClubSelected && !UserClubId.IsEmpty() && (PreviousClub != UserClubId || LeagueFixtures.IsEmpty() ||
 		!LeagueClubs.ContainsByPredicate([this](const auto& Club){ return Club.TeamIdStr == UserClubId; })))
 		RestoreVenueSchedule();
-	if (O->TryGetNumberField(TEXT("active_opponent_club_id"), N)) ActiveOpponentClubId = (int32)N;
+	auto Unpack=[&](const TCHAR* Key,auto& Rows){
+        const TArray<TSharedPtr<FJsonValue>>* Items=nullptr;
+        if (!O->TryGetArrayField(Key,Items) || Items->Num()!=Rows.Num()) return;
+        auto Copy=Rows;
+        for (int32 I=0;I<Items->Num();++I)
+        {
+            const auto& V=(*Items)[I];
+            if (V->Type!=EJson::Object || !FJsonObjectConverter::JsonObjectToUStruct(V->AsObject().ToSharedRef(),&Copy[I])) return;
+        }
+        Rows=MoveTemp(Copy);
+    };
+    Unpack(TEXT("fixture_results"),LeagueFixtures); Unpack(TEXT("league_table"),LeagueClubs);
+    InitFinanceExtensions();
+    Unpack(TEXT("loans"),Loans);
+    RestoreSponsors(O);
+    Unpack(TEXT("academies"),Academies);
+    const TSharedPtr<FJsonObject>* SavedTactics=nullptr;
+    if (O->TryGetObjectField(TEXT("club_tactics"),SavedTactics)) FJsonObjectConverter::JsonObjectToUStruct((*SavedTactics).ToSharedRef(),&Tactics);
+    if (O->TryGetNumberField(TEXT("active_opponent_club_id"), N)) ActiveOpponentClubId = (int32)N;
 	if (O->TryGetNumberField(TEXT("active_formation"), N)) ActiveFormation = (EFormationPreset)FMath::Clamp((int32)N, 0, 8);
 	if (O->TryGetNumberField(TEXT("coach_id"), N)) ActiveCoachId = FMath::Clamp((int32)N, 0, YFTactics::GetPresetCoaches().Num() - 1);
 	if (O->TryGetNumberField(TEXT("zone_pity"), N)) GachaZonePityCount = (int32)N;
 	if (O->TryGetNumberField(TEXT("five_star_pity"), N)) GachaFiveStarPityCount = (int32)N;
-	O->TryGetBoolField(TEXT("commercial_assistant_auto"), bCommercialAssistantAuto);
+	MonthlyPrice=O->TryGetNumberField(TEXT("month_price"),N)?FMath::Clamp(int32(N),0,180):42;
+    SeasonPrice=O->TryGetNumberField(TEXT("season_price"),N)?FMath::Clamp(int32(N),0,1710):342;
+    CupPlayedToday=O->TryGetNumberField(TEXT("cups_today"),N)?FMath::Clamp(int32(N),0,GetCupFixturesForDay(CalendarDayOfSeason).Num()):0;
+    if (bClubSelected) for (const auto& F:LeagueFixtures)
+        if (!F.bPlayed && F.DayOfSeason==CalendarDayOfSeason &&
+            (F.HomeClubId==UserClubNumericId || F.AwayClubId==UserClubNumericId)) CurrentRoundIndex=F.Round-1;
+    RefreshSponsors();
+    SyncContractSpirits();
 
 	const TArray<TSharedPtr<FJsonValue>>* OArr = nullptr;
 	if (O->TryGetArrayField(TEXT("owned_players"), OArr) && OArr->Num() >= 11)
@@ -1236,7 +1275,7 @@ void UYFootballGameInstance::ApplyClubStateJsonObj(const TSharedPtr<FJsonObject>
 		StartingXI.Reset();
 		for (const auto& V : *XIArr) StartingXI.Add(FMath::Clamp((int32)V->AsNumber(), 0, FMath::Max(0, OwnedPlayers.Num() - 1)));
 	}
-	else if (StartingXI.Num() != 11) AutoPickBestLineup();
+	else {StartingXI.Reset(); BenchIndices.Reset(); AutoPickBestLineup();}
 
 	bPreserveBenchVacancies=false;
     O->TryGetBoolField(TEXT("preserve_bench_vacancies"),bPreserveBenchVacancies);
@@ -1296,19 +1335,8 @@ void UYFootballGameInstance::ApplyClubStateJsonObj(const TSharedPtr<FJsonObject>
 
 void UYFootballGameInstance::SaveLocalClubCache()
 {
-	if (Backend.LoggedInUser.IsEmpty()) return;
-	Backend.SaveClubSnapshot(Backend.LoggedInUser, SerializeClubStateJson());
-}
-
-bool UYFootballGameInstance::LoadLocalClubCache(const FString& Username)
-{
-	FString JsonStr;
-	if (!Backend.LoadClubSnapshot(Username, JsonStr)) return false;
-	TSharedPtr<FJsonObject> Obj;
-	TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(JsonStr);
-	if (!FJsonSerializer::Deserialize(Reader, Obj) || !Obj.IsValid()) return false;
-	ApplyClubStateJsonObj(Obj);
-	return true;
+	if (!IsLocalCareer() || !bClubSelected) return;
+    if (!WriteCareer()) OnAuthCompleted.Broadcast(false,TEXT("存档写入失败，请检查磁盘空间或另存为新文件"));
 }
 
 // ---- Extended Club Helpers ----
@@ -1320,7 +1348,7 @@ int32 UYFootballGameInstance::GetUserLeagueRank() const
 		if (A.Points != B.Points) return A.Points > B.Points;
 		return (A.GoalsFor - A.GoalsAgainst) > (B.GoalsFor - B.GoalsAgainst);
 	});
-	for (int32 i = 0; i < Sorted.Num(); ++i) if (Sorted[i].Id == 1) return i + 1;
+	for (int32 i = 0; i < Sorted.Num(); ++i) if (Sorted[i].Id == UserClubNumericId) return i + 1;
 	return 1;
 }
 
@@ -1413,17 +1441,13 @@ void UYFootballGameInstance::InitFinanceExtensions()
 	Loans.Add({ 3, TEXT("豪门战略贷"), 800000, 0, 7, false });
 
 	Sponsors.Reset();
-	Sponsors.Add({ 0, TEXT("星际云科技"), TEXT("胸前主赞"), 22000, 10, true });
-	Sponsors.Add({ 1, TEXT("极速能量饮"), TEXT("衣袖赞助"), 11000, 0, false });
-	Sponsors.Add({ 2, TEXT("欧陆航空"), TEXT("训练场冠名"), 16000, 0, false });
-	Sponsors.Add({ 3, TEXT("绿茵保险"), TEXT("社区伙伴"), 8000, 0, false });
+    PartnerSeed=FMath::RandRange(1,10000000);
+    BeginSponsorSeason();
 }
 
 int64 UYFootballGameInstance::EstimateMatchTicketRevenue() const
 {
-	const float PriceRatio = FMath::Clamp(1.18f - (TicketPriceEur - 18) * 0.016f, 0.35f, 1.0f);
-	const int32 Attendance = FMath::RoundToInt(GetStadiumCapacity() * PriceRatio * 0.88f);
-	return (int64)Attendance * (int64)(TicketPriceEur / 8 + 1);
+    return ForecastGate(TicketPriceEur,MonthlyPrice,SeasonPrice).Net();
 }
 
 int64 UYFootballGameInstance::EstimateFFPTaxEur() const
@@ -1474,37 +1498,18 @@ bool UYFootballGameInstance::RepayLoan(int32 TierIdx, FString& OutMsg)
 	return true;
 }
 
-bool UYFootballGameInstance::SignSponsor(int32 SlotIdx, FString& OutMsg)
-{
-	if (!Sponsors.IsValidIndex(SlotIdx)) return false;
-	if (Sponsors[SlotIdx].bSigned) { OutMsg = TEXT("已签约生效中"); return false; }
-	Sponsors[SlotIdx].bSigned = true;
-	Sponsors[SlotIdx].MonthsLeft = 10;
-	PostLedger(FString::Printf(TEXT("赞助签约金：%s"), *Sponsors[SlotIdx].BrandName), Sponsors[SlotIdx].MonthlyIncomeEur);
-	OutMsg = FString::Printf(TEXT("已签约 %s（月结 €%lld）"), *Sponsors[SlotIdx].BrandName, Sponsors[SlotIdx].MonthlyIncomeEur);
-	SaveLocalClubCache();
-	return true;
-}
-
 void UYFootballGameInstance::TickMonthlyFinance()
 {
-	int64 SponsorIn = 0;
-	for (auto& S : Sponsors)
-	{
-		if (!S.bSigned) continue;
-		SponsorIn += S.MonthlyIncomeEur;
-		if (--S.MonthsLeft <= 0 && !bCommercialAssistantAuto) S.bSigned = false;
-		else if (S.MonthsLeft <= 0) S.MonthsLeft = 10;
-	}
-	if (SponsorIn > 0) PostLedger(TEXT("月度商业赞助分期"), SponsorIn);
-	for (auto& L : Loans)
-	{
-		if (!L.bActive) continue;
-		const int64 Pay = FMath::Min(L.RemainingEur, L.PrincipalEur / 12 + L.PrincipalEur * L.MonthlyRatePct / 100);
-		L.RemainingEur = FMath::Max<int64>(0, L.RemainingEur - L.PrincipalEur / 12);
-		if (L.RemainingEur == 0) L.bActive = false;
-		PostLedger(FString::Printf(TEXT("月度还贷：%s"), *L.Name), -Pay);
-	}
+    for (auto& L:Loans)
+    {
+        if (!L.bActive) continue;
+        const int64 Principal=ClubEconomy::PrincipalDue(L.PrincipalEur,L.RemainingEur);
+        const int64 Interest=ClubEconomy::Interest(L.RemainingEur,L.MonthlyRatePct);
+        L.RemainingEur-=Principal;
+        L.bActive=L.RemainingEur>0;
+        PostLedger(L.Name+TEXT(" · 归还本金"),-Principal);
+        PostLedger(L.Name+TEXT(" · 月息"),-Interest);
+    }
 }
 
 void UYFootballGameInstance::GenerateSeasonFixtures()
@@ -1546,7 +1551,7 @@ void UYFootballGameInstance::SimulateOtherFixturesForRound(int32 RoundIdx)
 	}
 }
 
-// ---- Banner & Remote Media Texture Loaders ----
+// ---- Local UI Texture Loaders ----
 UTexture2D* UYFootballGameInstance::DecodeBytesToTexture(const TArray<uint8>& RawData, bool bIsJpeg)
 {
 	if (RawData.Num() < 16) return nullptr;
@@ -1606,25 +1611,67 @@ UTexture2D* UYFootballGameInstance::GetOrLoadHubTexture(const FString& HubFile)
 	return Tex;
 }
 
-UTexture2D* UYFootballGameInstance::GetOrLoadRemoteTexture(const FString& UrlOrPath)
+bool UYFootballGameInstance::CanVisit(const FString& Id) const
 {
-	if (UrlOrPath.IsEmpty()) return nullptr;
-	if (TObjectPtr<UTexture2D>* Found = RemoteTextureCache.Find(UrlOrPath)) return Found->Get();
-	if (RemotePendingUrls.Contains(UrlOrPath)) return nullptr;
-	RemotePendingUrls.Add(UrlOrPath);
-	TWeakObjectPtr<UYFootballGameInstance> WeakSelf(this);
-	Backend.RequestBytes(UrlOrPath, FYFBytesCallback::CreateLambda(
-		[WeakSelf, UrlOrPath](bool bOk, const TArray<uint8>& Bytes)
-		{
-			if (!WeakSelf.IsValid()) return;
-			UYFootballGameInstance* Self = WeakSelf.Get();
-			Self->RemotePendingUrls.Remove(UrlOrPath);
-			if (!bOk) return;
-			if (UTexture2D* Tex = Self->DecodeBytesToTexture(Bytes, true))
-			{
-				Self->RemoteTextureCache.Add(UrlOrPath, Tex);
-				Self->OnDataUpdated.Broadcast();
-			}
-		}));
-	return nullptr;
+    return bClubSelected && IsAuthenticated() && YFVenues::Get(Id).Id==Id &&
+        (HomeVenue==Id || VenuePasses.Contains(Id));
+}
+
+void UYFootballGameInstance::BuyExchange(const FString& Id)
+{
+    if (!IsAuthenticated() || !bClubSelected || CanVisit(Id) || YFVenues::Get(Id).Id!=Id) return;
+    if (BalanceEur<ExchangePrice) { ExchangeNotice=TEXT("余额不足，未扣款"); return; }
+    if (IsLocalCareer())
+    {
+        const auto Before=LedgerHistory;
+        PostLedger(TEXT("球场交流"),-ExchangePrice);
+        VenuePasses.Add(Id);
+        if (!WriteCareer())
+        {
+            LedgerHistory=Before;
+            TotalSpentEur-=ExchangePrice;
+            BalanceEur+=ExchangePrice;
+            VenuePasses.Remove(Id);
+            ExchangeNotice=TEXT("写入存档失败，已撤销扣款");
+        }
+        else ExchangeNotice=TEXT("已永久解锁本场交流");
+        return;
+    }
+    FlushCareer();
+    if (bSavingState || bIsSyncing || !InFlightReport.IsEmpty())
+    {
+        ExchangeNotice=TEXT("正在同步进度，请稍后购买");
+        return;
+    }
+    bIsSyncing=true;
+    ExchangeNotice=TEXT("正在确认交流资格…");
+    auto Body=MakeShared<FJsonObject>();
+    Body->SetStringField(TEXT("venue"),Id);
+    Body->SetStringField(TEXT("date_str"),GetFormattedDateString());
+    Body->SetNumberField(TEXT("revision"),ServerStateRevision);
+    Backend.RequestJSON(TEXT("POST"),TEXT("/api/v1/player/exchange"),Body,
+        FYFHttpCallback::CreateWeakLambda(this,[this,Id](bool Ok,int32 Code,TSharedPtr<FJsonObject> Reply){
+            bIsSyncing=false;
+            FString Key;
+            int32 Revision=0;
+            int64 Balance=0,Spent=0;
+            if (Ok && Reply && Reply->TryGetStringField(TEXT("venue"),Key) && Key==Id &&
+                Reply->TryGetNumberField(TEXT("revision"),Revision) && Revision>=ServerStateRevision &&
+                Reply->TryGetNumberField(TEXT("balance_eur"),Balance) && Reply->TryGetNumberField(TEXT("total_spent_eur"),Spent))
+            {
+                if (Revision>ServerStateRevision) PostLedger(TEXT("球场交流"),-ExchangePrice);
+                BalanceEur=Balance;
+                TotalSpentEur=Spent;
+                ServerStateRevision=Revision;
+                VenuePasses.AddUnique(Key);
+                LastCareerSave=SerializeClubStateJson();
+                ExchangeNotice=TEXT("已永久解锁本场交流");
+            }
+            else
+            {
+                ExchangeNotice=TEXT("未确认购买，请重新同步账号");
+                if (Code==400 && Reply) Reply->TryGetStringField(TEXT("error"),ExchangeNotice);
+            }
+            OnDataUpdated.Broadcast();
+        }));
 }

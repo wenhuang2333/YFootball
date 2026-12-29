@@ -87,7 +87,7 @@ void AFootballPlayerController::FlushPressedKeys()
 {
     Super::FlushPressedKeys();
     // A focus change must never act like the release of a charged kick.
-    ShotChargeSec=LoftChargeSec=0.f;
+    ChargingKey=ChargeOwner=-1; ChargeSec=0.f;
     bWasShotDown=bWasLobDown=false;
     bSampleControlsFirst=true;
     if (IsValid(MatchManager) && MatchManager->GetViewMode()==EAppViewMode::Live3DMatch)
@@ -100,11 +100,10 @@ bool AFootballPlayerController::ReviewFocusChange60()
     // Simulate the state *before* losing focus. Exercise the real handler.
     bSampleControlsFirst=false;
     bWasShotDown=bWasLobDown=true;
-    ShotChargeSec=.65f;
-    LoftChargeSec=.38f;
+    ChargingKey=2; ChargeOwner=9; ChargeSec=.65f;
     FlushPressedKeys();
     return bSampleControlsFirst && !bWasShotDown && !bWasLobDown &&
-        ShotChargeSec==0.f && LoftChargeSec==0.f;
+        ChargeSec==0.f && ChargingKey==-1 && ChargeOwner==-1;
 }
 #endif
 
@@ -194,20 +193,43 @@ void AFootballPlayerController::PlayerTick(float DeltaTime)
                     FPlatformMisc::RequestExit(false);
                     return;
                 }
-                int32 Start=0;
-                FParse::Value(FCommandLine::Get(),TEXT("TourStart="),Start);
-                MatchManager->GetTour()->Choose(Start);
             }
         }
 #endif
-        if(auto Visit=MatchManager->GetTour())
+        auto SetTourCapture=[this](bool Capture)
         {
-            if(WasInputKeyJustPressed(EKeys::Escape))
+            if (bTourCapture==Capture) return;
+            bTourCapture=Capture;
+            bShowMouseCursor=!Capture;
+            if (Capture) SetInputMode(FInputModeGameOnly());
+            else
             {
-                if(Visit->Menu) Visit->Menu=false;
-                else MatchManager->ExitTour();
+                FInputModeGameAndUI Mode;
+                Mode.SetLockMouseToViewportBehavior(EMouseLockMode::DoNotLock);
+                Mode.SetHideCursorDuringCapture(false);
+                SetInputMode(Mode);
             }
-            else Visit->Control(*this,DeltaTime);
+        };
+        auto Visit=MatchManager->GetTour();
+        if (!Visit || Visit->Film) SetTourCapture(false);
+        if (!MatchManager->FlightTo.IsEmpty() && !Visit) { bSampleControlsFirst=true; return; }
+        if(Visit)
+        {
+            const bool Esc=WasInputKeyJustPressed(EKeys::Escape);
+            if(WasInputKeyJustPressed(EKeys::BackSpace) || (Esc && Visit->Film))
+            {
+                SetTourCapture(false);
+                MatchManager->ExitTour();
+                return;
+            }
+            if (Visit->Film) return;
+            if(Esc)
+            {
+                if(Visit->Menu) Visit->Menu=Visit->Cursor=false;
+                else Visit->Cursor=!Visit->Cursor;
+            }
+            if (MatchManager->FlightTo.IsEmpty()) Visit->Control(*this,DeltaTime);
+            SetTourCapture(!Visit->Cursor && !Visit->Menu && Visit->Ready && !Visit->Failed && MatchManager->FlightTo.IsEmpty());
             return;
         }
     }
@@ -253,13 +275,14 @@ void AFootballPlayerController::PlayerTick(float DeltaTime)
 	YSim::FPlayerInputCmd Cmd;
 
 	// Movement: WASD / Arrows / Gamepad Left Stick (aligned with Old Trafford South-to-North Broadcast Camera: D=+X Right, W=-Y Up!)
-	float MoveX = 0.f, MoveY = 0.f;
-	if (IsInputKeyDown(EKeys::D) || IsInputKeyDown(EKeys::Right)) MoveX += 1.f;
-	if (IsInputKeyDown(EKeys::A) || IsInputKeyDown(EKeys::Left))  MoveX -= 1.f;
-	if (IsInputKeyDown(EKeys::W) || IsInputKeyDown(EKeys::Up))    MoveY -= 1.f;
-	if (IsInputKeyDown(EKeys::S) || IsInputKeyDown(EKeys::Down))  MoveY += 1.f;
+	const auto Active=[&](const FKey& Key){return IsInputKeyDown(Key) || WasInputKeyJustPressed(Key);};
+    float MoveX = 0.f, MoveY = 0.f;
+    if (Active(EKeys::D) || Active(EKeys::Right)) MoveX += 1.f;
+    if (Active(EKeys::A) || Active(EKeys::Left))  MoveX -= 1.f;
+    if (Active(EKeys::W) || Active(EKeys::Up))    MoveY -= 1.f;
+    if (Active(EKeys::S) || Active(EKeys::Down))  MoveY += 1.f;
 
-	const float StickX = GetInputAnalogKeyState(EKeys::Gamepad_LeftX);
+    const float StickX = GetInputAnalogKeyState(EKeys::Gamepad_LeftX);
 	const float StickY = GetInputAnalogKeyState(EKeys::Gamepad_LeftY);
 	if (FMath::Abs(StickX) > 0.15f) MoveX = StickX;
 	if (FMath::Abs(StickY) > 0.15f) MoveY = -StickY;
@@ -286,18 +309,19 @@ void AFootballPlayerController::PlayerTick(float DeltaTime)
 	Cmd.bSprint = IsInputKeyDown(EKeys::LeftShift) || IsInputKeyDown(EKeys::RightShift)
 		|| (GetInputAnalogKeyState(EKeys::Gamepad_RightTriggerAxis) > 0.3f);
 
-	const bool bPassNow    = IsInputKeyDown(EKeys::J) || IsInputKeyDown(EKeys::Gamepad_FaceButton_Bottom);
-	const bool bThroughNow = IsInputKeyDown(EKeys::K) || IsInputKeyDown(EKeys::Gamepad_FaceButton_Top);
-	const bool ShotHeld   = IsInputKeyDown(EKeys::L) || IsInputKeyDown(EKeys::SpaceBar) || IsInputKeyDown(EKeys::Gamepad_FaceButton_Left);
-	const bool LoftHeld   = IsInputKeyDown(EKeys::I) || IsInputKeyDown(EKeys::Gamepad_FaceButton_Right);
-	const bool bSkillNow   = IsInputKeyDown(EKeys::E) || IsInputKeyDown(EKeys::Gamepad_RightShoulder);
-	const bool bSwitchNow  = IsInputKeyDown(EKeys::Q) || IsInputKeyDown(EKeys::Gamepad_LeftShoulder);
+	const bool bPassNow    = Active(EKeys::J) || Active(EKeys::Gamepad_FaceButton_Bottom);
+	const bool bThroughNow = Active(EKeys::K) || Active(EKeys::Gamepad_FaceButton_Top);
+	const bool ShotHeld   = Active(EKeys::L) || Active(EKeys::SpaceBar) || Active(EKeys::Gamepad_FaceButton_Left);
+	const bool LoftHeld   = Active(EKeys::I) || Active(EKeys::Gamepad_FaceButton_Right);
+	const bool bSkillNow   = Active(EKeys::E) || Active(EKeys::Gamepad_RightShoulder);
+	const bool bSwitchNow  = Active(EKeys::Q) || Active(EKeys::Gamepad_LeftShoulder);
 	const bool bEscNow = IsInputKeyDown(EKeys::Escape) || IsInputKeyDown(EKeys::P);
     // Pauses, transitions and replay are modal. A button pressed there
-    // must be released once before it can charge a new shot or loft.
+    // must be released once before it can charge an action.
     const auto DiscardActions=[&]() {
-        ShotChargeSec=LoftChargeSec=0;
+        ChargingKey=ChargeOwner=-1; ChargeSec=0;
         bBlockShotUntilUp=ShotHeld; bBlockLoftUntilUp=LoftHeld;
+        MatchManager->DiscardMatchInput();
         bWasShotDown=bWasLobDown=false;
         bWasPassDown=bPassNow; bWasThroughDown=bThroughNow; bWasSkillDown=bSkillNow;
         bWasSwitchDown=bSwitchNow; bWasEscDown=bEscNow;
@@ -307,7 +331,6 @@ void AFootballPlayerController::PlayerTick(float DeltaTime)
     {
         bSampleControlsFirst=false;
         DiscardActions();
-        MatchManager->DiscardMatchInput();
         return;
     }
     const FKey Officials[]={EKeys::Six,EKeys::Seven,EKeys::Eight,EKeys::Nine};
@@ -323,7 +346,6 @@ void AFootballPlayerController::PlayerTick(float DeltaTime)
         if (WasInputKeyJustPressed(EKeys::Enter) || WasInputKeyJustPressed(EKeys::Gamepad_FaceButton_Bottom)
             || (bEscNow && !bWasEscDown)) MatchManager->SkipReview();
         DiscardActions();
-        MatchManager->DiscardMatchInput();
         return;
     }
 	const auto Phase = MatchManager->GetSimWorld().Phase;
@@ -343,52 +365,70 @@ void AFootballPlayerController::PlayerTick(float DeltaTime)
     if (!LoftHeld) bBlockLoftUntilUp=false;
     const bool bShotNow=ShotHeld && !bBlockShotUntilUp;
     const bool bLobNow=LoftHeld && !bBlockLoftUntilUp;
-    // Hold the existing loft button to look for a teammate before a throw,
-    // goal kick or goalkeeper release. Do not leak its release into live play.
-    const bool WaitingForOutlet=MatchManager->GetSimWorld().CanWaitForOutlet();
-    Cmd.bWaitForOutlet=bLobNow && WaitingForOutlet;
     const bool bTabNow     = IsInputKeyDown(EKeys::Tab);
 	const bool bCamNow     = IsInputKeyDown(EKeys::C);
     const FKey Views[]={EKeys::One,EKeys::Two,EKeys::Three,EKeys::Four,EKeys::Five};
     for (int I=0; I<5; ++I) if (WasInputKeyJustPressed(Views[I])) MatchManager->SetCameraMode(I);
     for (int I=0; I<4; ++I) if (WasInputKeyJustPressed(Officials[I])) MatchManager->SetCameraMode(28+I);
 
-	// Power charge gauge on Shoot button hold + release
-	if (bShotNow)
-	{
-		ShotChargeSec = FMath::Min(1.0f, ShotChargeSec + DeltaTime * 1.4f);
-	}
-	else if (bWasShotDown)
-	{
-		Cmd.bShootPressed = true;
-		Cmd.ChargeRatio = FMath::Clamp(0.35f + ShotChargeSec * 0.65f, 0.35f, 1.0f);
-		ShotChargeSec = 0.f;
-	}
-
-	if (bPassNow && !bWasPassDown)       Cmd.bPassPressed = true;
-	if (bThroughNow && !bWasThroughDown) { Cmd.bThroughPressed = true; Cmd.bTacklePressed = true; }
-    if (Cmd.bWaitForOutlet) LoftChargeSec=0.f;
-    else if (bLobNow) LoftChargeSec=FMath::Min(.65f,LoftChargeSec+DeltaTime);
-    if (!bLobNow && bWasLobDown)
+	// One action per hold. A turnover cancels the charge instead of
+    // letting another player inherit a shot or a standing tackle.
+    const auto& WorldState=MatchManager->GetSimWorld();
+    const int32 Owner=WorldState.ChargeTarget();
+    const bool Down[]={bPassNow,bThroughNow,bShotNow,bLobNow};
+    const bool Before[]={bWasPassDown,bWasThroughDown,bWasShotDown,bWasLobDown};
+    if (ChargingKey>=0 && (ChargeOwner!=Owner || ChargeEpoch!=WorldState.InputEpoch))
     {
-        if (!WaitingForOutlet && !Cmd.bShootPressed)
-        {
-            Cmd.bLobPressed=true;
-            Cmd.ChargeRatio=FMath::Clamp(.35f+LoftChargeSec,.35f,1.f);
-        }
-        LoftChargeSec=0.f;
+        ChargingKey=ChargeOwner=-1;
+        ChargeSec=0.f;
     }
-	if (bSkillNow && !bWasSkillDown)     Cmd.bSkillPressed = true;
+    if (ChargingKey<0)
+    {
+        for(int32 Key=0;Key<4;++Key)
+        {
+            if (!Down[Key] || Before[Key]) continue;
+            if (Owner>=0 && Owner<11)
+            {
+                ChargingKey=Key;
+                ChargeOwner=Owner;
+                ChargeEpoch=WorldState.InputEpoch;
+                ChargeSec=0.f;
+            }
+            else if (Phase==YSim::EMatchPhase::LivePlay)
+            {
+                Cmd.bPassPressed=Key==0;
+                Cmd.bTacklePressed=Key==1;
+            }
+            break;
+        }
+    }
+    if (ChargingKey>=0)
+    {
+        Cmd.bCharging=Down[ChargingKey];
+        Cmd.ChargingAction=ChargingKey;
+        if (Cmd.bCharging) ChargeSec+=DeltaTime;
+        Cmd.ChargeRatio=FMath::Clamp(.05f+ChargeSec/.75f,.05f,1.f);
+        Cmd.bWaitForOutlet=Cmd.bCharging && WorldState.CanWaitForOutlet(true);
+        if (!Cmd.bCharging)
+        {
+            Cmd.bPassPressed=ChargingKey==0;
+            Cmd.bThroughPressed=ChargingKey==1;
+            Cmd.bShootPressed=ChargingKey==2;
+            Cmd.bLobPressed=ChargingKey==3;
+            ChargingKey=ChargeOwner=-1;
+        }
+    }
+    if (bSkillNow && !bWasSkillDown)     Cmd.bSkillPressed = true;
 	if (bSwitchNow && !bWasSwitchDown)   Cmd.bSwitchPressed = true;
 
-	if (bTabNow && !bWasTabDown) MatchManager->ToggleControlModeInMatch();
+	if (bTabNow && !bWasTabDown) { MatchManager->ToggleControlModeInMatch(); DiscardActions(); return; }
 	if (bCamNow && !bWasCamDown) MatchManager->CycleCameraMode();
 	if (bEscNow && !bWasEscDown) MatchManager->TogglePause();
 
 	bWasShotDown = bShotNow;
 	bWasPassDown = bPassNow;
 	bWasThroughDown = bThroughNow;
-	bWasLobDown = bLobNow && !Cmd.bWaitForOutlet;
+	bWasLobDown = bLobNow;
 	bWasSkillDown = bSkillNow;
 	bWasSwitchDown = bSwitchNow;
 	bWasTabDown = bTabNow;

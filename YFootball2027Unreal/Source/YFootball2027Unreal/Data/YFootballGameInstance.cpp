@@ -8,6 +8,7 @@
 #include "Serialization/JsonReader.h"
 #include "Serialization/JsonSerializer.h"
 #include "IImageWrapper.h"
+#include "ImageCore.h"
 #include "IImageWrapperModule.h"
 #include "Modules/ModuleManager.h"
 #include "Engine/Texture2D.h"
@@ -32,10 +33,11 @@ static int64 ComputeMarketValueEur(int32 OVR, int32 Star)
 void UYFootballGameInstance::Init()
 {
 	Super::Init();
+    LoadCardIndex();
 	LoadLeagueV2Catalog();
 	LoadStarterDatabase();
 	InitStarterClubState();
-	ProbeServerAndRestoreSession();
+	ConnState=EAuthConnState::UnauthenticatedOffline;
 	UE_LOG(LogYFootball, Log, TEXT("YFootballGameInstance initialized: %d pool players, %d owned, %d clubs, EUR %lld, server=%s"),
 		AllPoolPlayers.Num(), OwnedPlayers.Num(), LeagueClubs.Num(), BalanceEur, *Backend.BaseUrl);
 }
@@ -435,18 +437,60 @@ FWeatherPlayerModifier UYFootballGameInstance::GetPlayerWeatherModifier(const FF
 	return YFWeather::ComputePlayerWeatherModifier(Card, CurrentWeather, GetCurrentSeason());
 }
 
+const FCupCalendarFixture* UYFootballGameInstance::TodayCup() const
+{
+    int32 Skip=CupPlayedToday;
+    for (const auto& Cup:UserCupFixtures)
+        if (Cup.DayOfSeason==CalendarDayOfSeason && Skip--==0) return &Cup;
+    return nullptr;
+}
+
 bool UYFootballGameInstance::IsMatchDayToday() const
 {
-	// Match every 7 days during main season (Day 4, 11, 18, ... up to Day 300)
-	return CalendarDayOfSeason <= 300 && ((CalendarDayOfSeason - 4) % 7 == 0) && CalendarDayOfSeason >= 4;
+    if (TodayCup()) return true;
+    return LeagueFixtures.ContainsByPredicate([this](const auto& F){
+        return !F.bPlayed && F.DayOfSeason==CalendarDayOfSeason &&
+            (F.HomeClubId==UserClubNumericId || F.AwayClubId==UserClubNumericId);
+    });
 }
 
 int32 UYFootballGameInstance::GetDaysUntilNextMatch() const
 {
-	if (IsMatchDayToday()) return 0;
-	if (CalendarDayOfSeason < 4) return 4 - CalendarDayOfSeason;
-	const int32 Mod = (CalendarDayOfSeason - 4) % 7;
-	return 7 - Mod;
+    if (IsMatchDayToday()) return 0;
+    int32 Next=366;
+    for (const auto& F:LeagueFixtures)
+        if (F.HomeClubId==UserClubNumericId || F.AwayClubId==UserClubNumericId)
+            Next=FMath::Min(Next,F.DayOfSeason-CalendarDayOfSeason+
+                ((F.bPlayed || F.DayOfSeason<=CalendarDayOfSeason)?365:0));
+    for (const auto& C:UserCupFixtures)
+        Next=FMath::Min(Next,C.DayOfSeason-CalendarDayOfSeason+(C.DayOfSeason<=CalendarDayOfSeason?365:0));
+    return Next;
+}
+
+int32 UYFootballGameInstance::NextOpponent() const
+{
+    const int32 Offset=GetDaysUntilNextMatch();
+    const int32 Day=(CalendarDayOfSeason+Offset-1)%365+1;
+    const auto* Cup=Offset==0?TodayCup():UserCupFixtures.FindByPredicate([Day](const auto& C){return C.DayOfSeason==Day;});
+    if (Cup)
+    {
+        const int32 Opp=FCString::Atoi(*(Cup->bIsHome?Cup->AwayToken:Cup->HomeToken));
+        if (Opp>0) return Opp;
+    }
+    for (const auto& F:LeagueFixtures)
+    {
+        if (F.DayOfSeason!=Day) continue;
+        if (F.HomeClubId==UserClubNumericId) return F.AwayClubId;
+        if (F.AwayClubId==UserClubNumericId) return F.HomeClubId;
+    }
+    return ActiveOpponentClubId;
+}
+
+FString UYFootballGameInstance::UserCrest() const
+{
+    for (const auto& Club:AllClubsV2)
+        if (Club.TeamId==UserClubId && !Club.UECrest.IsEmpty()) return Club.UECrest;
+    return ResolveClubCrestPathByName(UserClubNameCN);
 }
 
 FFootballClubInfo UYFootballGameInstance::GetClubById(int32 ClubId) const
@@ -468,7 +512,18 @@ FFootballClubInfo UYFootballGameInstance::GetClubById(int32 ClubId) const
 		Club.OVR = FMath::RoundToInt(Entry.Best11OVR);
 		return Club;
 	}
-	return LeagueClubs.Num() > 0 ? LeagueClubs[0] : FFootballClubInfo();
+	for (const auto& Cup:UserCupFixtures)
+    {
+        const auto& Other=Cup.bIsHome?Cup.AwayToken:Cup.HomeToken;
+        if (FCString::Atoi(*Other)!=ClubId) continue;
+        FFootballClubInfo Visitor;
+        Visitor.Id=ClubId;
+        Visitor.TeamIdStr=Other;
+        Visitor.NameCN=Cup.OpponentLabel;
+        Visitor.UECrest=Cup.OpponentCrest;
+        return Visitor;
+    }
+    return LeagueClubs.Num() > 0 ? LeagueClubs[0] : FFootballClubInfo();
 }
 
 float UYFootballGameInstance::GetTeamAverageOVR() const
@@ -710,14 +765,23 @@ bool UYFootballGameInstance::TrainPlayerDaily(int32 OwnedPlayerIdx, FString& Out
 
 	const int32 OldLv = P.Level;
 	const int32 OldSP = P.SkillPoints;
-	P.Energy = FMath::Max(15.f, P.Energy - 14.f);
-	P.DailyTrainCount++;
-	const int32 Gain = 120 + (Academies.Num() > 0 ? Academies[0].Level * 12 : 0);
+    const int Cloud=SponsorGrade(ClubEconomy::Orbit);
+    const int Youth=P.Age<=21?SponsorGrade(ClubEconomy::Junior):0;
+    const int Senior=P.Age>=30?SponsorGrade(ClubEconomy::Veteran):0;
+    const int Extra=P.DailyTrainCount==1?SponsorGrade(ClubEconomy::Double):0;
+    const int CostPct=100+(Cloud?5+Cloud*5:0)+6*Youth-15*Senior+15*Extra-10*SponsorGrade(ClubEconomy::Light);
+    const float TrainingCost=14.f*FMath::Max(15,CostPct)/100.f;
+    if (P.Energy<TrainingCost) { OutMsg=TEXT("赞助训练计划消耗较高，请先恢复精力"); return false; }
+    P.Energy-=TrainingCost;
+    P.DailyTrainCount++;
+    const float ExpMul=YFTeamSpirit::GetTrainingExpMultiplier(ClubSpiritState)+(.12f*Youth-.05f*Senior+.20f*Extra);
+    const int32 Gain=FMath::RoundToInt((120+(Academies.Num()>0?Academies[0].Level*12:0))*ExpMul);
 	YFTactics::GrantPlayerExp(P, Gain);
 	if (P.Level > OldLv)
 		OutMsg = FString::Printf(TEXT("%s 训练 +%d EXP · 升至 Lv.%d（获得 +%d 技能点！）"), *P.NameCN, Gain, P.Level, P.SkillPoints - OldSP);
 	else
 		OutMsg = FString::Printf(TEXT("%s 训练 +%d EXP（%d/%d）"), *P.NameCN, Gain, P.Exp, YFTactics::GetExpForNextLevel(P.Level));
+    OutMsg+=FString::Printf(TEXT(" · 精力 −%.1f"),TrainingCost);
 	SaveLocalClubCache();
 	PushPlayerStateToServer();
 	return true;
@@ -742,14 +806,17 @@ bool UYFootballGameInstance::PullGacha(int32 PullCount, EFootballZone TargetZone
 		return false;
 	}
 
-	const int64 CostEur = (PullCount == 10) ? 90000 : 10000;
-	if (BalanceEur < CostEur)
+	if (!IsLocalCareer() || !bClubSelected || AllPoolPlayers.IsEmpty()) { OutError=TEXT("请先进入本地生涯"); return false; }
+    const bool Free=PullCount==10 && HasFreeTen();
+    const int64 CostEur = Free ? 0 : (PullCount == 10) ? 90000 : 10000;
+	if (!Free && BalanceEur < CostEur)
 	{
 		OutError = TEXT("余额不足");
 		return false;
 	}
 
-	GachaTargetZone = TargetZone;
+	if (Free) FirstWinTen=TEXT("spent");
+    GachaTargetZone = TargetZone;
 	PostLedger(PullCount == 10 ? TEXT("卡池十连抽") : TEXT("卡池单抽"), -CostEur);
 
 	for (int32 i = 0; i < PullCount; ++i)
@@ -826,7 +893,7 @@ bool UYFootballGameInstance::PullGacha(int32 PullCount, EFootballZone TargetZone
 		int32 ExistingIdx = INDEX_NONE;
 		for (int32 o = 0; o < OwnedPlayers.Num(); ++o)
 		{
-			if (OwnedPlayers[o].Id == Drawn.Id) { ExistingIdx = o; break; }
+			if (OwnedPlayers[o].Id == Drawn.Id && OwnedPlayers[o].NameCN==Drawn.NameCN) { ExistingIdx = o; break; }
 		}
 		if (ExistingIdx != INDEX_NONE)
 		{
@@ -855,7 +922,7 @@ int64 UYFootballGameInstance::GetAcademyUpgradeCost(int32 Level) const
 {
 	// Scaled so Lv1->Lv10 cumulative is ~2,000,000 EUR (doc/02)
 	static const int64 Costs[10] = { 0, 80000, 120000, 160000, 200000, 240000, 280000, 320000, 300000, 300000 };
-	return (Level >= 1 && Level < 10) ? Costs[Level] : 0;
+	return (Level >= 1 && Level < 10) ? Costs[Level]*(100-12*SponsorGrade(ClubEconomy::Academy))/100 : 0;
 }
 
 bool UYFootballGameInstance::BuyAcademyBase(int32 SlotIdx, FString& OutMsg)
@@ -915,7 +982,7 @@ bool UYFootballGameInstance::DispatchScout(int32 SlotIdx, int32 Tier1To7, FStrin
 	PostLedger(FString::Printf(TEXT("派遣%d档青训球探 (%s)"), Tier, *B.BaseName), -Cost);
 
 	B.ScoutTier = Tier;
-	B.ScoutDaysLeft = FMath::Clamp(5 + Tier * 2, 7, 21); // Fast responsive primary-build expedition
+	B.ScoutDaysLeft = FMath::Clamp(5 + Tier * 2, 7, 21)-2*SponsorGrade(ClubEconomy::Scout); // Fast responsive primary-build expedition
 	OutMsg = FString::Printf(TEXT("已派遣 %d 档球探，预计 %d 天带回新星！"), Tier, B.ScoutDaysLeft);
 	return true;
 }
@@ -924,7 +991,12 @@ bool UYFootballGameInstance::ClaimAcademyGraduate(int32 SlotIdx, FString& OutMsg
 {
 	if (!Academies.IsValidIndex(SlotIdx) || !Academies[SlotIdx].bHasGraduateReady) { OutMsg = TEXT("暂无待签约青训毕业生"); return false; }
 	FYouthAcademyBase& B = Academies[SlotIdx];
-	OwnedPlayers.Add(B.ReadyGraduate);
+	if(IsLocalCareer() && (B.ReadyGraduate.Series!=TEXT("普通") || !B.ReadyGraduate.ServerCardId.IsEmpty() || !B.ReadyGraduate.ArtKey.IsEmpty()))
+    {
+        OutMsg=TEXT("本地生涯仅限普通球员");
+        return false;
+    }
+    OwnedPlayers.Add(B.ReadyGraduate);
 	TotalPlayersAcquired++;
 	OutMsg = FString::Printf(TEXT("成功提拔青训天才 %s (%d★ OVR %d) 至一线队！"), *B.ReadyGraduate.NameCN, B.ReadyGraduate.Star, B.ReadyGraduate.OVR);
 	B.bHasGraduateReady = false;
@@ -934,7 +1006,7 @@ bool UYFootballGameInstance::ClaimAcademyGraduate(int32 SlotIdx, FString& OutMsg
 
 int64 UYFootballGameInstance::GetStadiumUpgradeCost() const
 {
-	return (StadiumLevel < 10) ? (60000LL * StadiumLevel) : 0;
+	return (StadiumLevel < 10) ? (60000LL * StadiumLevel)*(100-10*SponsorGrade(ClubEconomy::Build))/100 : 0;
 }
 
 int32 UYFootballGameInstance::GetStadiumCapacity() const
@@ -1010,39 +1082,35 @@ void UYFootballGameInstance::TickDailyAcademiesAndEnergy()
 
 void UYFootballGameInstance::AdvanceOneDay()
 {
-	CalendarDayOfSeason++;
+	if (IsMatchDayToday()) return;
+    CupPlayedToday=0;
+    TickContracts();
+    CalendarDayOfSeason++;
 	if (CalendarDayOfSeason > 365)
 	{
 		CalendarDayOfSeason = 1;
 		SeasonYear++;
+        BeginSponsorSeason();
+        const int64 YearTax=EstimateFFPTaxEur();
+        RestoreVenueSchedule();
 		CurrentRoundIndex = 0;
 		// June 30 Cashflow FFP Progressive Tax check (doc/03 & doc/21)
-		const int64 Tax = FMath::Max<int64>(15000, BalanceEur / 12);
-		PostLedger(TEXT("6月30日财政公平现金流税"), -Tax);
+		const int64 Tax = YearTax;
+		PostLedger(TEXT("赛季财政公平现金流税"), -Tax);
 	}
 	TickDailyAcademiesAndEnergy();
 
-	// Rotate opponent on matchdays
-	if (IsMatchDayToday() && LeagueClubs.Num() > 1)
-	{
-		ActiveOpponentClubId = LeagueClubs[1 + (CurrentRoundIndex % (LeagueClubs.Num() - 1))].Id;
-		ResolveMatchVenue(ActiveOpponentClubId);
-	}
-	if (CalendarDayOfSeason % 30 == 1 && CalendarDayOfSeason > 1)
+	ActiveOpponentClubId=NextOpponent();
+    for (const auto& F:LeagueFixtures)
+        if (!F.bPlayed && F.DayOfSeason==CalendarDayOfSeason &&
+            (F.HomeClubId==UserClubNumericId || F.AwayClubId==UserClubNumericId))
+            CurrentRoundIndex=F.Round-1;
+    if (GetDateInfo(0).Day==1)
 	{
 		TickMonthlyFinance();
 	}
 	// Roll tomorrow's weather using click timestamp + season probabilities (never shown in calendar beforehand!)
 	RollWeatherForTodayFromTimestamp(FDateTime::UtcNow().GetTicks(), CalendarDayOfSeason * 31 + SeasonYear, true);
-}
-
-void UYFootballGameInstance::AdvanceToNextMatchDay()
-{
-	int32 Safety = 0;
-	while (!IsMatchDayToday() && Safety++ < 15)
-	{
-		AdvanceOneDay();
-	}
 }
 
 TArray<FFootballPlayerCard> UYFootballGameInstance::GetStartingXICards() const
@@ -1096,22 +1164,27 @@ TArray<FFootballPlayerCard> UYFootballGameInstance::BuildOpponentXICards(int32 O
 
 FMatchSettlementReport UYFootballGameInstance::RunQuickSimMatch()
 {
-	// Statistically aligned Poisson Quick-Sim powered by Role-Weighted Ratings + ATT/MID/DEF Line Balance + Team Spirits!
+	if (bClubSelected && !IsMatchDayToday()) return {};
+    // Statistically aligned Poisson Quick-Sim powered by Role-Weighted Ratings + ATT/MID/DEF Line Balance + Team Spirits!
 	ResolveMatchVenue(ActiveOpponentClubId);
 	const FFootballClubInfo Opp = GetClubById(ActiveOpponentClubId);
 	const FLineBalanceSummary Bal = GetSquadLineBalance();
-	FPlayerMatchStats Probe;
-	YFTeamSpirit::ApplySpiritsToStats(Probe, ClubSpiritState);
-	// Lightweight team-spirit delta proxy derived from active spirits (matches live 3D stat boosts)
-	float SpiritAttDelta = 0.f, SpiritDefDelta = 0.f;
-	for (const auto& A : ClubSpiritState.ActiveSpirits)
-	{
-		if (const FTeamSpiritDef* D = YFTeamSpirit::FindSpiritDef(A.SpiritId))
-		{
-			SpiritAttDelta += (D->AllStatsDelta + (D->StatDelta.Positioning + D->StatDelta.Finishing + D->StatDelta.Speed + D->StatDelta.Burst + D->StatDelta.Dribbling) * 0.25f) * 0.6f;
-			SpiritDefDelta += (D->AllStatsDelta + (D->StatDelta.Tackling + D->StatDelta.Interception + D->StatDelta.Marking + D->StatDelta.Balance + D->StatDelta.Strength) * 0.25f) * 0.6f;
-		}
-	}
+    // The simulator has no individual touches. Weight the same contract stats
+    // as the live team, including keeper, build-up play and aerial advantages.
+    float SpiritAttDelta=0.f, SpiritDefDelta=0.f;
+    for (const auto& A:ClubSpiritState.ActiveSpirits)
+    {
+        const auto* Def=YFTeamSpirit::FindSpiritDef(A.SpiritId);
+        if (!Def) continue;
+        const auto& B=Def->StatDelta;
+        const float Attack=B.Positioning+B.Finishing+B.Speed+B.Burst+B.Dribbling
+            +.7f*(B.ShotPower+B.LongShot+B.Heading+B.Jumping+B.Crossing)
+            +.6f*(B.FirstTouch+B.BallControl+B.Vision+B.LongPass+B.ThroughPass+B.ShortPass);
+        const float Defense=B.Tackling+B.Interception+B.Marking+B.Balance+B.Strength
+            +.7f*(B.DefEngagement+B.Agility+B.Stamina)+B.GKReflexes+B.GKCatching;
+        SpiritAttDelta+=(Def->AllStatsDelta+.25f*Attack)*.6f;
+        SpiritDefDelta+=(Def->AllStatsDelta+.25f*Defense)*.6f;
+    }
 	const auto Kickoff = PreviewChemistry();
 	const float HomeOvr = Bal.EffectiveTeamOVR * (1.f + Kickoff.BonusPct() / 300.f) + (SpiritAttDelta + SpiritDefDelta) * 0.5f;
 	const float AwayOvr = (float)Opp.OVR;
@@ -1131,7 +1204,7 @@ FMatchSettlementReport UYFootballGameInstance::RunQuickSimMatch()
 
 	FMatchSettlementReport Rep;
     Rep.MatchId=FGuid::NewGuid().ToString(EGuidFormats::Digits);
-	Rep.OpponentClubId = Opp.Id;
+	Rep.OpponentClubId = ActiveOpponentClubId;
 	Rep.OpponentNameCN = Opp.NameCN;
 	Rep.HomeGoals = SamplePoisson(LambdaH);
 	Rep.AwayGoals = SamplePoisson(LambdaA);
@@ -1140,52 +1213,93 @@ FMatchSettlementReport UYFootballGameInstance::RunQuickSimMatch()
 	Rep.HomePossessionPct = FMath::Clamp(50.f + Diff * 5.5f + (Bal.MidfieldFactor - 1.0f) * 18.f + FMath::FRandRange(-4.f, 4.f), 28.f, 72.f);
 	Rep.bWasQuickSim = true;
 
-	// Assign goal scorers from StartingXI attackers/mids
-	for (int32 g = 0; g < Rep.HomeGoals; ++g)
+	// A smaller share of chances also goes to the back line.
+	TMap<int32,int32> Scorers;
+    for (int32 g = 0; g < Rep.HomeGoals; ++g)
 	{
-		const int32 Slot = FMath::RandRange(5, FMath::Min(10, StartingXI.Num() - 1));
+		const int32 Slot = FMath::RandRange(FMath::FRand()<.12f?1:5, FMath::Min(10, StartingXI.Num() - 1));
 		if (StartingXI.IsValidIndex(Slot) && OwnedPlayers.IsValidIndex(StartingXI[Slot]))
 		{
-			OwnedPlayers[StartingXI[Slot]].SeasonGoals++;
+			auto& Scorer=OwnedPlayers[StartingXI[Slot]];
+            ++Scorer.SeasonGoals;
+            if (Scorer.Age<=21) ++Rep.YoungGoals;
+            if (Scorer.Zone==EFootballZone::DEF) ++Rep.DefenderGoals;
+            Rep.BestScorerGoals=FMath::Max(Rep.BestScorerGoals,++Scorers.FindOrAdd(StartingXI[Slot]));
 			Rep.GoalScorerLog.Add(FString::Printf(TEXT("%d' %s (主队)"), FMath::RandRange(4, 89), *OwnedPlayers[StartingXI[Slot]].NameCN));
 		}
 	}
 
-	ApplyMatchSettlement(Rep, Kickoff);
-	return Rep;
+	Rep.DistinctScorers=Scorers.Num();
+    ApplyMatchSettlement(Rep, Kickoff);
+    return LastMatchReport;
 }
 
 void UYFootballGameInstance::ApplyMatchSettlement(const FMatchSettlementReport& Report, const FYFChemistryPreview& Kickoff,
         const TMap<int32, FYFLiveContribution>* LiveLoad)
 {
 	if (Report.bEventMatch || (!Report.MatchId.IsEmpty() && Report.MatchId == LastMatchReport.MatchId)) return;
+    if (bClubSelected && (!IsMatchDayToday() || Report.OpponentClubId!=NextOpponent())) return;
     ChemistryScore = Kickoff.After();
 	BeforeEdit.Reset();
 	FMatchSettlementReport FinalRep = Report;
 	// Gate receipts + Win/Draw bonus modified by active Team Spirits (applied BEFORE post-match spirit transition!)
-	const int64 TicketRev = EstimateMatchTicketRevenue();
+	int32 OppId=Report.OpponentClubId;
+    const bool AtHome=ResolveMatchVenue(OppId,MatchRequestTicks)==HomeVenue;
+    const int64 TicketRev = !Report.bForfeit && AtHome ? EstimateMatchTicketRevenue() : 0;
 	const int64 RawResultBonus = (FinalRep.Outcome() > 0) ? 28000 : ((FinalRep.Outcome() == 0) ? 12000 : 4000);
 	const float SpiritBonusMul = YFTeamSpirit::GetMatchBonusMultiplier(ClubSpiritState);
 	const int64 ResultBonus = FMath::RoundToInt64((double)RawResultBonus * (double)SpiritBonusMul);
-	FinalRep.MatchRevenueEur = TicketRev + ResultBonus;
-	PostLedger(FString::Printf(TEXT("比赛日收入 vs %s (%d-%d)"), *FinalRep.OpponentNameCN, FinalRep.HomeGoals, FinalRep.AwayGoals), FinalRep.MatchRevenueEur);
+	FinalRep.MatchRevenueEur = Report.bForfeit ? 0 : TicketRev + ResultBonus;
+	PostLedger(FString::Printf(TEXT("%s vs %s (%d-%d)"), Report.bForfeit ? TEXT("弃赛判负") : TEXT("比赛日收入"), *FinalRep.OpponentNameCN, FinalRep.HomeGoals, FinalRep.AwayGoals), FinalRep.MatchRevenueEur);
 
 	// Track lifetime club match totals & process Team Spirit state transitions
 	const int32 MatchOutcome = FinalRep.Outcome();
-	TotalMatchesPlayed++;
-	if (MatchOutcome > 0) TotalMatchesWon++;
+	if (!Report.bForfeit)
+    {
+        ClubEconomy::MatchFacts Facts;
+        Facts.Result=MatchOutcome;
+        Facts.For=Report.HomeGoals;
+        Facts.Against=Report.AwayGoals;
+        Facts.Shots=Report.HomeShots;
+        Facts.Possession=Report.HomePossessionPct;
+        Facts.Home=AtHome;
+        if (LiveLoad)
+        {
+            for (const auto& Row:*LiveLoad)
+            {
+                if (Row.Value.Goals<=0 || !OwnedPlayers.IsValidIndex(Row.Key)) continue;
+                const auto& Player=OwnedPlayers[Row.Key];
+                ++Facts.Scorers;
+                Facts.Best=FMath::Max(Facts.Best,Row.Value.Goals);
+                if (Player.Age<=21) Facts.Young+=Row.Value.Goals;
+                if (Player.Zone==EFootballZone::DEF) Facts.Back+=Row.Value.Goals;
+            }
+        }
+        else
+        {
+            Facts.Best=Report.BestScorerGoals;
+            Facts.Young=Report.YoungGoals;
+            Facts.Back=Report.DefenderGoals;
+            Facts.Scorers=Report.DistinctScorers;
+        }
+        for (auto& Deal:Sponsors) if (Deal.bSigned)
+            Deal.Progress=ClubEconomy::Progress(Deal.SlotIndex,Deal.Progress,Facts);
+    }
+    TotalMatchesPlayed++;
+	if (MatchOutcome > 0)
+    {
+        if (TotalMatchesWon==0 && FirstWinTen.IsEmpty()) FirstWinTen=TEXT("ready");
+        ++TotalMatchesWon;
+    }
 	else if (MatchOutcome == 0) TotalMatchesDrawn++;
 	else TotalMatchesLost++;
 	LastSpiritChangeMsg = YFTeamSpirit::ProcessMatchOutcome(ClubSpiritState, MatchOutcome);
 
 	// Never consume another opponent's fixture.
-    const bool CupToday = UserCupFixtures.ContainsByPredicate([this](const FCupCalendarFixture& Cup)
-    {
-        return Cup.DayOfSeason == CalendarDayOfSeason;
-    });
+    const bool CupToday = TodayCup()!=nullptr;
     FLeagueFixture* Fixture = CupToday ? nullptr : LeagueFixtures.FindByPredicate([&](const FLeagueFixture& F)
     {
-        return !F.bPlayed && F.Round == CurrentRoundIndex + 1 &&
+        return !F.bPlayed && (bClubSelected?F.DayOfSeason==CalendarDayOfSeason:F.Round==CurrentRoundIndex+1) &&
             ((F.HomeClubId == UserClubNumericId && F.AwayClubId == FinalRep.OpponentClubId) ||
              (F.AwayClubId == UserClubNumericId && F.HomeClubId == FinalRep.OpponentClubId));
     });
@@ -1219,6 +1333,7 @@ void UYFootballGameInstance::ApplyMatchSettlement(const FMatchSettlementReport& 
             auto& Player = OwnedPlayers[Entry.Key];
             Player.Energy = FMath::Max(15.f,Player.Energy - Entry.Value.Energy);
             ++Player.SeasonApps;
+            if (Report.bForfeit) continue;
             Player.SeasonGoals += Entry.Value.Goals;
             Player.SeasonAssists += Entry.Value.Assists;
             const float Fraction = FMath::Clamp(Entry.Value.Minutes / 90.f,0.f,1.f);
@@ -1255,16 +1370,52 @@ void UYFootballGameInstance::ApplyMatchSettlement(const FMatchSettlementReport& 
         const bool Home = Fixture->HomeClubId == UserClubNumericId;
         Fixture->HomeGoals = Home ? FinalRep.HomeGoals : FinalRep.AwayGoals;
         Fixture->AwayGoals = Home ? FinalRep.AwayGoals : FinalRep.HomeGoals;
-        SimulateOtherFixturesForRound(CurrentRoundIndex);
-        ++CurrentRoundIndex;
+        CurrentRoundIndex=Fixture->Round;
+        SimulateOtherFixturesForRound(CurrentRoundIndex-1);
     }
-    if (Fixture || CupToday) AdvanceOneDay();
+    if (CupToday) ++CupPlayedToday;
+    ActiveOpponentClubId=NextOpponent();
     SaveLocalClubCache();
 	if (IsOnline())
 	{
 		PushPlayerStateToServer();
 	}
 	OnDataUpdated.Broadcast();
+}
+
+// Only metadata is resident on startup. No server-supplied path is opened.
+void UYFootballGameInstance::LoadCardIndex()
+{
+    TArray<FString> Lines;
+    if (!FFileHelper::LoadFileToStringArray(Lines,*(FPaths::ProjectContentDir()/TEXT("Data/card_art.tsv"))))
+    {
+        UE_LOG(LogYFootball,Warning,TEXT("Missing local card index"));
+        return;
+    }
+    TArray<FString> Fields;
+    for (const auto& Line:Lines)
+    {
+        Line.ParseIntoArray(Fields,TEXT("\t"),false);
+        if (Fields.Num()<3 || Fields[2].Contains(TEXT("..")) || !FPaths::IsRelative(Fields[2])) continue;
+        CardPaths.Add(Fields[0],Fields[2]);
+        CardSeries.Add(Fields[0],Fields[1]);
+        if (Fields.Num()==4 && !Fields[3].IsEmpty() && Fields[1]==TEXT("普通"))
+            RosterArt.Add(FCString::Atoi(*Fields[3]),Fields[0]);
+    }
+}
+
+FString UYFootballGameInstance::ResolveCardFile(const FString& Series,const FString& Key,int32 Id,const FString& BuiltIn) const
+{
+    if (!Key.IsEmpty() && CardSeries.FindRef(Key)==Series) return TEXT("@")+Key;
+    if (Series==TEXT("普通"))
+    {
+        if (BuiltIn.StartsWith(TEXT("card_")) && BuiltIn.EndsWith(TEXT(".png")) &&
+            FPaths::GetCleanFilename(BuiltIn)==BuiltIn) return BuiltIn;
+        if (const auto* Local=RosterArt.Find(Id)) return TEXT("@")+*Local;
+        return FString();
+    }
+    const FString Blank=TEXT("blank-")+Series;
+    return CardPaths.Contains(Blank)?TEXT("@")+Blank:FString();
 }
 
 UTexture2D* UYFootballGameInstance::GetOrLoadCardTexture(const FString& CardFile)
@@ -1275,7 +1426,24 @@ UTexture2D* UYFootballGameInstance::GetOrLoadCardTexture(const FString& CardFile
 		return Found->Get();
 	}
 
-	const FString FullPath = FPaths::Combine(FPaths::ProjectContentDir(), TEXT("Data/Cards"), CardFile);
+	FString FullPath;
+    if (CardFile.StartsWith(TEXT("@")))
+    {
+        const FString Key=CardFile.Mid(1);
+        const auto* Rel=CardPaths.Find(Key);
+        if (!Rel || (IsLocalCareer() && CardSeries.FindRef(Key)!=TEXT("普通"))) return nullptr;
+#if WITH_EDITOR
+        FullPath=FPaths::ConvertRelativePathToFull(FPaths::ProjectDir()/TEXT("../card")/(*Rel));
+        FPaths::CollapseRelativeDirectories(FullPath);
+#else
+        FullPath=FPaths::ProjectContentDir()/TEXT("CardArt")/(Key+FPaths::GetExtension(*Rel,true));
+#endif
+    }
+    else
+    {
+        if (FPaths::GetCleanFilename(CardFile)!=CardFile || CardFile.Contains(TEXT(".."))) return nullptr;
+        FullPath=FPaths::ProjectContentDir()/TEXT("Data/Cards")/CardFile;
+    }
 	TArray<uint8> RawData;
 	if (!FFileHelper::LoadFileToArray(RawData, *FullPath))
 	{
@@ -1283,8 +1451,9 @@ UTexture2D* UYFootballGameInstance::GetOrLoadCardTexture(const FString& CardFile
 	}
 
 	IImageWrapperModule& ImageWrapperModule = FModuleManager::LoadModuleChecked<IImageWrapperModule>(FName("ImageWrapper"));
-	EImageFormat Format = CardFile.EndsWith(TEXT(".jpg"), ESearchCase::IgnoreCase) ? EImageFormat::JPEG : EImageFormat::PNG;
-	TSharedPtr<IImageWrapper> Wrapper = ImageWrapperModule.CreateImageWrapper(Format);
+	EImageFormat Format = ImageWrapperModule.DetectImageFormat(RawData.GetData(),RawData.Num());
+	if (Format!=EImageFormat::JPEG && Format!=EImageFormat::PNG) return nullptr;
+    TSharedPtr<IImageWrapper> Wrapper = ImageWrapperModule.CreateImageWrapper(Format);
 	if (!Wrapper.IsValid() || !Wrapper->SetCompressed(RawData.GetData(), RawData.Num()))
 	{
 		return nullptr;
@@ -1296,14 +1465,19 @@ UTexture2D* UYFootballGameInstance::GetOrLoadCardTexture(const FString& CardFile
 		return nullptr;
 	}
 
-	UTexture2D* Tex = UTexture2D::CreateTransient(Wrapper->GetWidth(), Wrapper->GetHeight(), PF_B8G8R8A8);
+	const int32 W=Wrapper->GetWidth(), H=Wrapper->GetHeight();
+    const double Scale=FMath::Min(1.,768./FMath::Max(W,H));
+    const int32 TW=FMath::Max(1,FMath::RoundToInt(W*Scale)), TH=FMath::Max(1,FMath::RoundToInt(H*Scale));
+    UTexture2D* Tex = UTexture2D::CreateTransient(TW,TH, PF_B8G8R8A8);
 	if (!Tex || !Tex->GetPlatformData() || Tex->GetPlatformData()->Mips.Num() == 0)
 	{
 		return nullptr;
 	}
 
 	void* MipData = Tex->GetPlatformData()->Mips[0].BulkData.Lock(LOCK_READ_WRITE);
-	FMemory::Memcpy(MipData, UncompressedBGRA.GetData(), UncompressedBGRA.Num());
+	if (Scale==1.) FMemory::Memcpy(MipData, UncompressedBGRA.GetData(), UncompressedBGRA.Num());
+    else FImageCore::ResizeImage(FImageView(UncompressedBGRA.GetData(),W,H,ERawImageFormat::BGRA8),
+                                 FImageView(MipData,TW,TH,ERawImageFormat::BGRA8));
 	Tex->GetPlatformData()->Mips[0].BulkData.Unlock();
 	Tex->UpdateResource();
 

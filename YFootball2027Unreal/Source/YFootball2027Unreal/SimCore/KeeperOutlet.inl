@@ -1,3 +1,22 @@
+// Keep the carried ball inside the area, including when facing a boundary.
+// The referee still measures elapsed possession from the original catch.
+static void MoveWithCatch(FSimPlayer& P,const FPlayerInputCmd& Cmd,float Dt,float AttackDir)
+{
+    const Vec3 Stick(Cmd.MoveX,Cmd.MoveY,0);
+    const float Amount=std::min(1.f,Stick.Len2D());
+    if (Amount<=.1f) { P.Vel={}; return; }
+    const float Turn=WrapAngle(std::atan2(Stick.Y,Stick.X)-P.FacingYawRad);
+    P.FacingYawRad=WrapAngle(P.FacingYawRad+ClampF(Turn,-7.f*Dt,7.f*Dt));
+    const auto Before=P.Pos;
+    const float Pace=Cmd.bSprint?3.6f+.016f*P.Profile.Speed:2.65f;
+    Tactics::Move(P,Stick.Norm2D()*(Pace*Amount),Dt,1.f);
+    constexpr float Margin=.35f;
+    const float Side=GoalHalfY+16.5f-Margin;
+    P.Pos.X=-AttackDir*ClampF(-AttackDir*P.Pos.X,PitchHalfX-16.5f+Margin,PitchHalfX-Margin);
+    P.Pos.Y=ClampF(P.Pos.Y,-Side,Side);
+    P.Vel=(P.Pos-Before)*(1.f/Dt);
+}
+
 // Open-play delivery. A drawn-back arm has not played the ball. Keep the
 // clock, ownership and the eight-second count alive until the release frame.
 namespace KeeperOutlet
@@ -122,21 +141,22 @@ void FSimMatchWorld::AdvanceHandDelivery(FSimPlayer& P,float Noise)
     const float Distance=(H.Target-Ball.Pos).Len2D();
     const float Aim=std::atan2(H.Target.Y-Ball.Pos.Y,H.Target.X-Ball.Pos.X)+Error;
     const Vec3 Forward(std::cos(Aim),std::sin(Aim),0.f);
+    const float Pace=H.ManualPower<0?1.f:ClampF(.72f+.48f*H.ManualPower+.0025f*(P.Profile.Strength-65.f),.66f,1.24f);
     float Travel=0.f;
     if(Roll)
     {
-        const float Speed=ClampF(6.7f+Distance*.45f,8.5f,14.1f);
+        const float Speed=ClampF(6.7f+Distance*.45f,8.5f,14.1f)*Pace;
         Ball.Vel=Forward*Speed+Vec3(0,0,-1.38f);
         Ball.Spin=Vec3(-Forward.Y,Forward.X,0.f)*(.72f*Speed/BallRadius);
         Travel=Distance/(Speed*.85f);
     }
     else
     {
-        Travel=ClampF(Distance/16.4f,.96f,1.70f);
+        Travel=ClampF(Distance/16.4f,.96f,1.70f)/Pace;
         Ball.Spin={Forward.Y*4.f,-Forward.X*4.f,0};
         Vec3 Target=Forward*Distance;
         Target.Z=.33f-Ball.Pos.Z;
-        Ball.Vel=PlanFlight(Target,Ball.Spin,Travel,18.3f+3.5f*Skill);
+        Ball.Vel=PlanFlight(Target,Ball.Spin,Travel,(18.3f+3.5f*Skill)*Pace);
     }
     H.Released=true;
     H.AtRelease=Ball.Pos;
@@ -144,6 +164,7 @@ void FSimMatchWorld::AdvanceHandDelivery(FSimPlayer& P,float Noise)
     Ball.LastTouchPlayerIdx=P.Index; Ball.LastTouchTeam=P.Team;
     P.HoldTime=0.f; P.TouchCooldown=.28f;
     auto& Plan=AI.Team[P.Team];
+    Plan.Directed=H.ManualPower>=0;
     Plan.Passer=P.Index; Plan.Receiver=H.Receiver;
     Plan.PassAge=0.f; Plan.Flight=Travel; Plan.Destination=H.Target;
     AI.ShapeIn=0;

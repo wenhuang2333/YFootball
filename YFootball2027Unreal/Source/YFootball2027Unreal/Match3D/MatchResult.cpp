@@ -48,8 +48,7 @@ bool AFootballMatchManager::SaveFieldResult(bool bDiagnostic)
     FString Side=TEXT("unspecified");
     if (FieldEventId.IsEmpty())
     {
-        for (const auto& Cup : Club->UserCupFixtures)
-            if (Cup.DayOfSeason==Club->CalendarDayOfSeason) { Side=Cup.bIsHome?TEXT("home"):TEXT("away"); break; }
+        if (const auto* Cup=Club->TodayCup()) Side=Cup->bIsHome?TEXT("home"):TEXT("away");
         if (Side==TEXT("unspecified"))
         for (const auto& Game : Club->LeagueFixtures)
         {
@@ -61,6 +60,7 @@ bool AFootballMatchManager::SaveFieldResult(bool bDiagnostic)
     }
     J->WriteValue(TEXT("round"),Round);
     J->WriteValue(TEXT("team0Venue"),Side);
+    if (W.Forfeited) J->WriteValue(TEXT("forfeit"),true);
     J->WriteValue(TEXT("homeGoals"),W.HomeGoals);
     J->WriteValue(TEXT("awayGoals"),W.AwayGoals);
     const int Winner=W.Shootout.Started?W.Shootout.Series.Winner:

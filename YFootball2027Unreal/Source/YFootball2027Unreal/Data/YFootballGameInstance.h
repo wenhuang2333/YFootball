@@ -3,6 +3,7 @@
 #include "CoreMinimal.h"
 #include "Engine/GameInstance.h"
 #include "FootballTypes.h"
+#include "Data/ClubEconomy.h"
 #include "LineupChemistry.h"
 #include "FootballWeather.h"
 #include "FootballTeamSpirit.h"
@@ -10,6 +11,15 @@
 #include "YFootballGameInstance.generated.h"
 
 class UTexture2D;
+
+struct FYFCareerFile
+{
+    FString File, Club, League, Crest, Venue, Date;
+    FDateTime Modified;
+    int64 Size=0, Balance=0;
+    int32 W=0,D=0,L=0,Players=0;
+    bool Valid=false;
+};
 
 DECLARE_MULTICAST_DELEGATE(FYFOnDataUpdated);
 DECLARE_MULTICAST_DELEGATE_ThreeParams(FYFOnGachaCompleted, bool /*bOk*/, const TArray<FGachaPullResult>& /*Results*/, const FString& /*Msg*/);
@@ -22,6 +32,28 @@ class YFOOTBALL2027UNREAL_API UYFootballGameInstance : public UGameInstance
 
 public:
 	virtual void Init() override;
+    virtual void Shutdown() override;
+    TSet<int32> PlaceholderIds;
+    int64 MatchRequestTicks=0;
+    FString LocalFile;
+    FDateTime LocalStamp;
+    bool IsLocalCareer() const { return !LocalFile.IsEmpty(); }
+    TArray<FYFCareerFile> CareerFiles() const;
+    bool OpenCareer(const FString& File,FDateTime Expected,bool NewGame,FString& Error);
+    bool SaveCareerAs(const FString& File,FDateTime Expected,FString& Error);
+    bool CopyCareer(const FYFCareerFile& Original,const FString& File,FString& Error) const;
+    bool DeleteCareer(const FString& File,FDateTime Expected,FString& Error);
+    bool WriteCareer();
+    FString FirstWinTen;
+    static constexpr int64 ExchangePrice=10000;
+    TArray<FString> VenuePasses;
+    FString ExchangeNotice;
+    bool CanVisit(const FString& Id) const;
+    void BuyExchange(const FString& Id);
+    bool HasFreeTen() const { return FirstWinTen == TEXT("ready"); }
+    bool bSavingState=false, bRepeatSave=false;
+    FString LastCareerSave;
+    void FlushCareer();
 
 	// ---- Database & Assets ----
 	UPROPERTY(BlueprintReadOnly) TArray<FFootballPlayerCard> AllPoolPlayers;
@@ -47,7 +79,7 @@ public:
 	UPROPERTY(BlueprintReadOnly) TArray<FCupCalendarFixture> UserCupFixtures;
 	FString HomeVenue = TEXT("old_trafford");
 	void RestoreVenueSchedule();
-	FString ResolveMatchVenue(int32& OpponentId) const;
+	FString ResolveMatchVenue(int32& OpponentId, int64 KickoffTicks=0) const;
 	UPROPERTY(BlueprintReadWrite) int32 StadiumLevel = 1;    // Lv.1..10
 	UPROPERTY(BlueprintReadWrite) int32 TicketPriceEur = 24;
 	UPROPERTY(BlueprintReadWrite) int32 SeasonYear = 2026;
@@ -76,7 +108,9 @@ public:
 	// Loans & Sponsors
 	UPROPERTY(BlueprintReadWrite) TArray<FLoanOffer> Loans;
 	UPROPERTY(BlueprintReadWrite) TArray<FSponsorSlot> Sponsors;
-	UPROPERTY(BlueprintReadWrite) bool bCommercialAssistantAuto = true;
+	UPROPERTY(BlueprintReadWrite) int32 MonthlyPrice = 42;
+    int32 SeasonPrice = 342;
+    int32 CupPlayedToday = 0;
 
 	// Match launch settings
 	UPROPERTY(BlueprintReadWrite) EAIDifficulty SelectedDifficulty = EAIDifficulty::Medium;
@@ -126,9 +160,8 @@ public:
 	FYFOnWeatherChanged OnWeatherChanged;
 
 	// Auth & Sync Queries
-	bool IsAuthenticated() const { return ConnState == EAuthConnState::Online || ConnState == EAuthConnState::OfflineCached; }
+	bool IsAuthenticated() const { return IsLocalCareer() || IsOnline(); }
 	bool IsOnline() const { return ConnState == EAuthConnState::Online; }
-	bool IsOfflineCached() const { return ConnState == EAuthConnState::OfflineCached; }
 	FString GetServerUrl() const { return Backend.BaseUrl; }
 	void SetServerUrl(const FString& Url);
 	FString GetConnStatusLabel() const;
@@ -141,7 +174,6 @@ public:
 	void FetchPlayerStateFromServer();
 	void PushPlayerStateToServer();
 	void SaveLocalClubCache();
-	bool LoadLocalClubCache(const FString& Username);
 	void RefreshServerPools();
 	void RefreshServerEvents();
 	void FetchServerEventDetail(const FString& EventId);
@@ -164,6 +196,10 @@ public:
 	void RollWeatherForTodayFromTimestamp(int64 TimestampTicks, int32 Salt = 0, bool bBroadcast = true);
 	FWeatherPlayerModifier GetPlayerWeatherModifier(const FFootballPlayerCard& Card) const;
 	bool IsMatchDayToday() const;
+    const FCupCalendarFixture* TodayCup() const;
+    int32 NextOpponent() const;
+    FString UserCrest() const;
+    FString GroundTitle(const FString& Venue) const;
 	int32 GetDaysUntilNextMatch() const;
 	FFootballClubInfo GetClubById(int32 ClubId) const;
 	int32 GetUserLeagueRank() const;
@@ -220,15 +256,31 @@ public:
 	int64 GetStadiumUpgradeCost() const;
 	int32 GetStadiumCapacity() const;
 	int64 EstimateMatchTicketRevenue() const;
+    float HomeOccupancy() const
+    {
+        return float(ForecastGate(TicketPriceEur,MonthlyPrice,SeasonPrice).Crowd())/GetStadiumCapacity();
+    }
 	int64 EstimateFFPTaxEur() const;
 	int64 GetTotalDebtEur() const;
 	int64 GetMonthlySponsorIncome() const;
 	bool UpgradeStadium(FString& OutMsg);
 	bool TakeLoan(int32 TierIdx, FString& OutMsg);
 	bool RepayLoan(int32 TierIdx, FString& OutMsg);
-	bool SignSponsor(int32 SlotIdx, FString& OutMsg);
+	ClubEconomy::Gate ForecastGate(int32 Single,int32 Month,int32 Season) const;
+    bool Negotiate(int32 I,int32 Months,int32 Ask,FString& Message);
+    bool SignSponsor(int32 I,int32 Months,int32 Fee,FString& Message);
+    void SyncContractSpirits();
+    void RefreshSponsors();
+    void BeginSponsorSeason();
+    void RestoreSponsors(const TSharedPtr<FJsonObject>& State);
+    TArray<int32> SponsorInvites;
+    int32 PartnerSeed=0;
+    int32 SponsorGrade(int32 I) const
+    {
+        return Sponsors.IsValidIndex(I) && Sponsors[I].bSigned?ClubEconomy::Grade(Sponsors[I].Term):0;
+    }
 	void AdvanceOneDay();
-	void AdvanceToNextMatchDay();
+
 	void GenerateSeasonFixtures();
 
 	// Match & Quick-Sim
@@ -238,13 +290,13 @@ public:
 	void ApplyMatchSettlement(const FMatchSettlementReport& Report, const FYFChemistryPreview& Kickoff,
         const TMap<int32, FYFLiveContribution>* LiveLoad = nullptr);
 
-	// On-Demand Card, Banner, Squad, Hub & Remote Media Texture Cache
+	// On-Demand Card, Banner, Squad, Hub Texture Cache
 	UTexture2D* GetOrLoadCardTexture(const FString& CardFile);
 	UTexture2D* GetOrLoadBannerTexture(const FString& BannerFile);
 	UTexture2D* GetOrLoadSquadTexture(const FString& SquadFile);
 	UTexture2D* GetOrLoadHubTexture(const FString& HubFile);
 	UTexture2D* GetOrLoadCrestTexture(const FString& RelCrestPath);
-	UTexture2D* GetOrLoadRemoteTexture(const FString& UrlOrPath);
+
 	FString ResolveClubCrestPathByName(const FString& ClubCN) const;
 	FLinearColor ResolveClubKitColorByName(const FString& ClubCN) const;
 
@@ -256,7 +308,7 @@ public:
 	FString GetZoneLabelForLeagueRank(const FString& LeagueId, int32 Rank1Based) const;
 	FString FormatSeasonDateCN(int32 DayOfSeason) const;
 	TArray<FCupCalendarFixture> GetCupFixturesForDay(int32 DayOfSeason) const;
-	bool SelectLeagueAndClub(const FString& LeagueId, const FString& ClubId, bool bSyncServer, FString& OutError);
+	bool SelectLeagueAndClub(const FString& LeagueId, const FString& ClubId, bool bSyncServer, FString& OutError, FString Ground = TEXT("old_trafford"));
 	void RefreshActiveUserCups();
 
 	// ---- Read-Only Training Player Pool (lazy-loaded snapshot, never mutates club state) ----
@@ -281,6 +333,7 @@ private:
 	void InitFinanceExtensions();
 	void TickDailyAcademiesAndEnergy();
 	void TickMonthlyFinance();
+    void TickContracts();
 	void SimulateOtherFixturesForRound(int32 RoundIdx);
 
 	FString SerializeClubStateJson() const;
@@ -300,7 +353,9 @@ private:
 	TMap<FString, TObjectPtr<UTexture2D>> HubTextureCache;
 	UPROPERTY()
 	TMap<FString, TObjectPtr<UTexture2D>> CrestTextureCache;
-	UPROPERTY()
-	TMap<FString, TObjectPtr<UTexture2D>> RemoteTextureCache;
-	TSet<FString> RemotePendingUrls;
+	TMap<FString,FString> CardPaths;
+    TMap<FString,FString> CardSeries;
+    TMap<int32,FString> RosterArt;
+    void LoadCardIndex();
+    FString ResolveCardFile(const FString& Series,const FString& Key,int32 Id,const FString& BuiltIn) const;
 };

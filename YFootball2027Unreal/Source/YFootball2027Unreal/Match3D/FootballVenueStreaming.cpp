@@ -12,6 +12,10 @@
 #include "Engine/StaticMeshActor.h"
 #include "Engine/LevelStreamingDynamic.h"
 #include "Engine/World.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/Level.h"
+#include "AssetRegistry/AssetRegistryModule.h"
+#include "UObject/Package.h"
 #include "EngineUtils.h"
 #include "UnrealClient.h"
 #include "Match3D/MatchdayAtmosphere.h"
@@ -79,22 +83,110 @@ FString AFootballMatchManager::SelectGround(bool bFixture)
 	if (FParse::Value(FCommandLine::Get(),TEXT("YFVenue="),Override)) return YFVenues::Get(Override).Id;
 	if (FParse::Param(FCommandLine::Get(),TEXT("StadiumSeason"))) return TEXT("old_trafford");
 #endif
-	if (bFixture) return GI->ResolveMatchVenue(GI->ActiveOpponentClubId);
+	if (bFixture)
+    {
+        const int64 Stamp=GI->MatchRequestTicks ? GI->MatchRequestTicks : FDateTime::UtcNow().GetTicks();
+        GI->MatchRequestTicks=0;
+        return GI->ResolveMatchVenue(GI->ActiveOpponentClubId,Stamp);
+    }
 	return GI->HomeVenue;
+}
+
+void AFootballMatchManager::CoverStream(bool Hide)
+{
+    if (auto* Viewport=GetWorld()->GetGameViewport())
+    {
+        if (Hide && !Viewport->bDisableWorldRendering)
+        {
+            Viewport->bDisableWorldRendering=true;
+            HiddenDuringStream=true;
+        }
+        if (!Hide && HiddenDuringStream)
+        {
+            Viewport->bDisableWorldRendering=false;
+            HiddenDuringStream=false;
+        }
+    }
+}
+
+void AFootballMatchManager::StartFlight(const FString& From,const FString& To)
+{
+    FlightFrom=From;
+    FlightTo=From==To || From.IsEmpty()?FString():To;
+    FlightProgress=0.f;
+    FlightPackages.Reset();
+    if(FlightTo.IsEmpty()) return;
+    // UE5 AsyncLoading2 reports -1 for GetAsyncLoadPercentage. Observe the hard
+    // dependencies of the source map, not the transient level-instance name.
+    const FString Path=Tour ? FString(Tour->Place().Map) : YFVenues::Get(To).Stadium;
+    if(!Path.IsEmpty())
+    {
+        auto& Registry=FModuleManager::LoadModuleChecked<FAssetRegistryModule>("AssetRegistry").Get();
+        Registry.GetDependencies(FName(*Path),FlightPackages,UE::AssetRegistry::EDependencyCategory::Package,
+            UE::AssetRegistry::EDependencyQuery::Hard);
+        FlightPackages.RemoveAll([](FName Name){return !Name.ToString().StartsWith(TEXT("/Game/"));});
+    }
+}
+
+bool AFootballMatchManager::AdvanceFlight(bool Ready,float Dt)
+{
+    // Weighted milestones. Interpolate changes in reported work, never extrapolate.
+    const bool Arrived=Ready && (!Tour || Tour->Ready || Tour->Failed);
+    if (Arrived && FlightProgress>=1.f)
+    {
+        FlightTo.Reset();
+        return true;
+    }
+    float Done=.06f;
+    if(Ready) Done=Arrived?1.f:.94f;
+    else if(VenueLevel)
+    {
+        if(const auto* Level=VenueLevel->GetLoadedLevel())
+        {
+            int Total=0, Registered=0;
+            for(const AActor* Actor:Level->Actors)
+                if(Actor && Actor->GetRootComponent())
+                {
+                    ++Total;
+                    Registered+=Actor->GetRootComponent()->IsRegistered();
+                }
+            Done=.62f+.28f*Registered/FMath::Max(1,Total);
+        }
+        else
+        {
+            int Loaded=0;
+            for(FName Name:FlightPackages)
+                if(auto* Package=FindPackage(nullptr,*Name.ToString())) Loaded+=Package->IsFullyLoaded();
+            Done+=.54f*Loaded/FMath::Max(1,FlightPackages.Num());
+        }
+    }
+    FlightProgress=FMath::FInterpConstantTo(FlightProgress,FMath::Max(FlightProgress,Done),FMath::Min(Dt,.1f),1.1f);
+#if WITH_EDITOR
+    if(FParse::Param(FCommandLine::Get(),TEXT("WorldReview")))
+        UE_LOG(LogTemp,Display,TEXT("WORLD route %s %s progress=%.4f ready=%.4f"),*FlightFrom,*FlightTo,FlightProgress,Done);
+#endif
+    return false;
 }
 
 // Keep the active match and Slate alive. Only one geometry sublevel may be visible.
 bool AFootballMatchManager::UpdateVenue()
 {
 	const bool Academy = Tour ? Tour->Place().Campus() : CurrentMode == EAppViewMode::YouthAcademy3D;
-	const FString Id = CurrentMode == EAppViewMode::Live3DMatch && !bTrainingSandbox ? FixtureVenue : SelectGround(false);
+	const FString Id = Tour ? FString(Tour->Place().Key) : CurrentMode == EAppViewMode::Live3DMatch && !bTrainingSandbox ? FixtureVenue : SelectGround(false);
 	const auto& Venue = YFVenues::Get(Id);
-	const FString Path = Tour ? FString(Tour->Place().Map) : Academy ? Venue.Academy : Venue.Stadium;
+	FString Path = Tour ? FString(Tour->Place().Map) : Academy ? Venue.Academy : Venue.Stadium;
+    if (Tour && Tour->Film)
+    {
+        const auto& Host=YFVenues::Get(Tour->FilmVenue);
+        if(!Academy) Path=Host.Stadium;
+        else if(Tour->FilmVenue==TEXT("camp_nou")) Path=Host.Academy;
+    }
 	if (RequestedGround != Path)
 	{
 		if (VenueLevel)
 		{
-			VenueLevel->SetShouldBeVisible(false);
+			if (VenueLevel->IsLevelVisible()) DepartingGround=VenueLevel;
+            VenueLevel->SetShouldBeVisible(false);
 			VenueLevel->SetShouldBeLoaded(false);
 			VenueLevel->SetIsRequestingUnloadAndRemoval(true);
 			VenueLevel = nullptr;
@@ -119,7 +211,16 @@ bool AFootballMatchManager::UpdateVenue()
 		VenueLevel = nullptr;
 		SetOriginalGroundVisible(true);
 	}
-	if (VenueLevel && !VenueLevel->IsLevelVisible()) return false;
+	if (!Path.IsEmpty() && !VenueLevel && (Tour || (CurrentMode==EAppViewMode::Live3DMatch && !bTrainingSandbox)))
+    {
+        if (Tour) ExitTour();
+        else EnterHubMode();
+        if (auto* GI=Cast<UYFootballGameInstance>(GetGameInstance()))
+            GI->OnAuthCompleted.Broadcast(false,TEXT("球场文件不可用，已返回大厅，本场未结算"));
+        return false;
+    }
+    if (DepartingGround.IsValid() && DepartingGround->IsLevelVisible()) return false;
+    if (VenueLevel && !VenueLevel->IsLevelVisible()) return false;
 	if (PresentedGround != RequestedGround)
 	{
 		if (VenueLevel) SetOriginalGroundVisible(false);
@@ -152,13 +253,13 @@ void AFootballMatchManager::ReviewBernabeu()
 		int32 Opponent = 0;
 		check(GI->ResolveMatchVenue(Opponent) == TEXT("bernabeu") && Opponent == 100);
 		Swap(GI->LeagueFixtures[0].HomeClubId,GI->LeagueFixtures[0].AwayClubId);
-		check(GI->ResolveMatchVenue(Opponent) == TEXT("old_trafford") && Opponent == 100);
+		check(GI->ResolveMatchVenue(Opponent) != GI->HomeVenue && Opponent == 100);
 		FCupCalendarFixture Cup;
 		Cup.DayOfSeason = GI->CalendarDayOfSeason;
 		Cup.HomeToken = TEXT("109");
 		Cup.bIsHome = false;
 		GI->UserCupFixtures = {Cup};
-		check(GI->ResolveMatchVenue(Opponent) == TEXT("bernabeu") && Opponent == 109);
+		check(GI->ResolveMatchVenue(Opponent) != GI->HomeVenue && Opponent == 109);
 		UE_LOG(LogTemp,Display,TEXT("Venue home, league and cup checks passed"));
 	}
 	if (N == 48) FScreenshotRequest::RequestScreenshot(FPaths::ProjectSavedDir()/TEXT("BernRegister.png"),true,false);

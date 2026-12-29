@@ -80,6 +80,7 @@ bool FSimMatchWorld::QueueTeamSubstitution(int32_t Team, int32_t SlotIdx,
     Req.SlotIdx = SlotIdx;
     Req.OutPlayerId = OutP.Profile.Id;
     Req.OutName = OutP.Profile.Name;
+        Req.OutEnglish=OutP.Profile.EnglishName;
     Req.InProfile = InProfile;
     Req.InProfile.bIsGK = (SlotIdx == 0);
     Req.InStartStamina = ClampF(InStamina, 15.f, 100.f);
@@ -138,6 +139,7 @@ int32_t FSimMatchWorld::ApplyPendingTeamSubs(int32_t Team)
         P.Clearance = P.PenaltyStrike = false;
         CancelAssessment(P);
         P.Profile = Req.InProfile;
+        P.HasFresh=false;
         P.Profile.Pos = SlotPos;
         P.Profile.bIsGK = (Req.SlotIdx == 0);
         P.Pos = KeepPos;
@@ -170,6 +172,7 @@ int32_t FSimMatchWorld::ApplyPendingTeamSubs(int32_t Team)
         Ev.InPlayerId = Req.InProfile.Id;
         Ev.OutName = Req.OutName;
         Ev.InName = Req.InProfile.Name;
+        Ev.OutEnglish=Req.OutEnglish; Ev.InEnglish=Req.InProfile.EnglishName;
         Ev.Minute = EventMinute();
         CompletedSubEvents.push_back(Ev);
 

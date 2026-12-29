@@ -28,6 +28,7 @@ struct FReviewGraphic
     bool Diagram=false, ReleaseOnly=false, MissingLead=false;
     int32 Official=-1, Toward=1;
     float FirstY=-34, LastY=34;
+    bool ShowOverlay() const { return Kind!=EFieldReview::Foul; }
     bool Switchable() const { return !DrawLines && !Verdict && (Kind!=EFieldReview::Line || Cancelled); }
     YSim::Laws::LineFrame Line{};
 };

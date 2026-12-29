@@ -348,7 +348,7 @@ TSharedRef<SWidget> YFBuildLeagueView(const FYFViewCtx& Ctx)
 		];
 	}
 
-	const FFootballClubInfo Opp = GI->GetClubById(GI->ActiveOpponentClubId);
+	const FFootballClubInfo Opp = GI->GetClubById(GI->NextOpponent());
 
 	return SNew(SVerticalBox)
 		+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 10.f)
@@ -431,17 +431,17 @@ TSharedRef<SWidget> YFBuildLeagueView(const FYFViewCtx& Ctx)
 							SNew(SHorizontalBox)
 							+ SHorizontalBox::Slot().FillWidth(1.f).Padding(0.f, 0.f, 4.f, 0.f)
 							[
-								SNew(SYFNeoButton).Label(TEXT("3D 人机对战")).HasIcon(true).Icon(EYFIcon::Play).Variant(EYFButtonVariant::Lime).MinHeight(40.f).FontSize(11)
+								SNew(SYFNeoButton).Label(TEXT("3D 人机对战")).Enabled(GI->IsMatchDayToday()).HasIcon(true).Icon(EYFIcon::Play).Variant(EYFButtonVariant::Lime).MinHeight(40.f).FontSize(11)
 								.OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.StartMatch(true); return FReply::Handled(); }))
 							]
 							+ SHorizontalBox::Slot().AutoWidth().Padding(2.f, 0.f)
 							[
-								SNew(SYFNeoButton).Label(TEXT("观战")).Variant(EYFButtonVariant::DarkGhost).MinHeight(40.f).FontSize(11)
+								SNew(SYFNeoButton).Label(TEXT("观战")).Enabled(GI->IsMatchDayToday()).Variant(EYFButtonVariant::DarkGhost).MinHeight(40.f).FontSize(11)
 								.OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.StartMatch(false); return FReply::Handled(); }))
 							]
 							+ SHorizontalBox::Slot().AutoWidth().Padding(4.f, 0.f, 0.f, 0.f)
 							[
-								SNew(SYFNeoButton).Label(TEXT("快模")).Variant(EYFButtonVariant::Violet).MinHeight(40.f).FontSize(11)
+								SNew(SYFNeoButton).Label(TEXT("快模")).Enabled(GI->IsMatchDayToday()).Variant(EYFButtonVariant::Violet).MinHeight(40.f).FontSize(11)
 								.OnClicked(FOnClicked::CreateLambda([Ctx]()
 								{
 									auto R = Ctx.GI->RunQuickSimMatch();

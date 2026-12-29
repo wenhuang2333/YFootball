@@ -218,6 +218,7 @@ namespace YSim
         float ReboundRead = 0; // seconds the same chaser has tracked a reachable second ball
         // Ticket issued by this team's passer. It is never consulted by the defence.
         int Passer = -1, Receiver = -1;
+        bool Directed=false; // let an explicitly targeted ball run past nearer teammates
         Vec3 Destination;
         float PassAge = 0, Flight = 0;
         // A provisional exit, refreshed from the public flight and rechecked at contact.

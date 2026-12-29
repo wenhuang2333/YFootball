@@ -122,7 +122,10 @@ struct FYFUIState
 	bool bGachaPullPending = false;
 	int32 GachaCloseupIdx = -1; // -1 intro stages, 0..N-1 active player close-up
 
-	// Academy
+    int32 GatePrice[3]={24,42,342};
+	int32 FinancePage=0, Partner=0, Term=12, Ask=0, LoanChoice=0;
+    bool bReviewDeal=false;
+    // Academy
 	int32 SelectedAcademySlot = 0;
 
 	// Training Sandbox (strictly in-memory snapshot; NEVER persisted!)
@@ -156,7 +159,7 @@ struct FYFUIState
 	bool bShowAuthModal = false;
 	bool bAuthRegisterMode = false;
 	FString RegisterVenue = TEXT("old_trafford");
-	FString AuthUsername = TEXT("222");
+	FString AuthUsername;
 	FString AuthPassword;
 	FString AuthClubName;
 	FString AuthServerUrl = TEXT("http://127.0.0.1:12344");
@@ -165,8 +168,15 @@ struct FYFUIState
 
 	// League & Club Picker Modal (after Register / unbound Login)
 	bool bShowClubPickerModal = false;
+    bool WorldOpen=false,ConfirmPass=false;
+    FString WorldFocus;
+    FVector2D MapCentre=FVector2D::ZeroVector,MapFrom=FVector2D::ZeroVector;
+    double MapZoom=1.,MapFromZoom=1.;
+    double ZoomStarted=0;
 	FString PickerLeagueId = TEXT("113");
-	FString PickerClubId;
+	FString PickerClubId, ClubSearch, PoolKey;
+    TSharedPtr<struct FYFSaveBrowser> SaveBrowser;
+    float SaveTimer=0;
 
 	// Match Flow, Matchmaking, Pre-Match, Pause & Settlement UI
 	bool bMatchmakingActive = false;
@@ -206,7 +216,6 @@ struct FYFViewCtx
 	const FSlateBrush* GetSquadBrush(const FString& SquadFile) const;
 	const FSlateBrush* GetHubBrush(const FString& HubFile) const;
 	const FSlateBrush* GetCrestBrush(const FString& RelCrestPath) const;
-	const FSlateBrush* GetRemoteBrush(const FString& UrlOrPath) const;
 	void Navigate(EYFPage Page) const;
 	void OpenPlayerDetail(int32 OwnedIdx, int32 SlotIdx = -1) const;
 	void OpenPlayerProgression(int32 OwnedIdx, int32 SlotIdx = -1) const;
@@ -217,6 +226,11 @@ struct FYFViewCtx
 	void StartMatch(bool bHumanControl) const;
 };
 
+TSharedRef<SWidget> YFGlobe(const FYFViewCtx& Ctx);
+TSharedRef<SWidget> YFWorld(const FYFViewCtx& Ctx);
+TSharedRef<SWidget> YFFlight(const FYFViewCtx& Ctx);
+TSharedRef<SWidget> YFFilm(const FYFViewCtx& Ctx);
+void YFOpenWorld(const FYFViewCtx& Ctx);
 TSharedRef<SWidget> YFTourButton(const FYFViewCtx& Ctx,bool Campus);
 TSharedRef<SWidget> YFBuildTourView(const FYFViewCtx& Ctx);
 TSharedRef<SWidget> YFBuildHubView(const FYFViewCtx& Ctx);

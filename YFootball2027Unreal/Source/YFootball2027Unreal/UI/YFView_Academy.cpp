@@ -145,8 +145,8 @@ TSharedRef<SWidget> YFBuildAcademyView(const FYFViewCtx& Ctx)
 
 		Panel->AddSlot().AutoHeight().Padding(0.f, 8.f, 0.f, 0.f)
 		[
-			SNew(SYFNeoButton).Label(TEXT("推进 5 天")).Variant(EYFButtonVariant::Cream).MinHeight(30.f).FontSize(10)
-			.OnClicked(FOnClicked::CreateLambda([Ctx]() { for (int32 i = 0; i < 5; ++i) Ctx.GI->AdvanceOneDay(); Ctx.Refresh(); return FReply::Handled(); }))
+			SNew(SYFNeoButton).Label(TEXT("推进最多 5 天")).Enabled(!GI->IsMatchDayToday()).Variant(EYFButtonVariant::Cream).MinHeight(30.f).FontSize(10)
+			.OnClicked(FOnClicked::CreateLambda([Ctx]() { for (int32 i = 0; i < 5 && !Ctx.GI->IsMatchDayToday(); ++i) Ctx.GI->AdvanceOneDay(); Ctx.GI->FlushCareer(); Ctx.Refresh(); return FReply::Handled(); }))
 		];
 	}
 

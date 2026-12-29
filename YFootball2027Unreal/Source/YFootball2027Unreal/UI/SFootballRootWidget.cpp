@@ -29,6 +29,14 @@
 #include "Framework/Application/SlateApplication.h"
 #include "ImageUtils.h"
 #include "Engine/Engine.h"
+#if WITH_EDITOR
+#include "Match3D/VenueTour.h"
+#include "InputKeyEventArgs.h"
+#include "Engine/GameViewportClient.h"
+#include "Engine/World.h"
+#include "GameFramework/PlayerController.h"
+#include "WorldReview.inl"
+#endif
 
 // ============================================================================
 // SYFGridBackdrop — Subtle Neo-Brutalist Drafting Grid (50% translucent)
@@ -62,7 +70,6 @@ const FSlateBrush* FYFViewCtx::GetBannerBrush(const FString& BannerFile) const {
 const FSlateBrush* FYFViewCtx::GetSquadBrush(const FString& SquadFile) const { return Root ? Root->GetSquadBrush(SquadFile) : nullptr; }
 const FSlateBrush* FYFViewCtx::GetHubBrush(const FString& HubFile) const { return Root ? Root->GetHubBrush(HubFile) : nullptr; }
 const FSlateBrush* FYFViewCtx::GetCrestBrush(const FString& RelCrestPath) const { return Root ? Root->GetCrestBrush(RelCrestPath) : nullptr; }
-const FSlateBrush* FYFViewCtx::GetRemoteBrush(const FString& UrlOrPath) const { return Root ? Root->GetRemoteBrush(UrlOrPath) : FYFStyle::WhiteBrush(); }
 void FYFViewCtx::Navigate(EYFPage Page) const { if (Root) Root->NavigateTo(Page); }
 void FYFViewCtx::OpenPlayerDetail(int32 OwnedIdx, int32 SlotIdx) const { if (Root) Root->OpenPlayerDetailPage(OwnedIdx, SlotIdx); }
 void FYFViewCtx::OpenPlayerProgression(int32 OwnedIdx, int32 SlotIdx) const { if (Root) Root->OpenPlayerProgressionPage(OwnedIdx, SlotIdx); }
@@ -131,7 +138,16 @@ void SFootballRootWidget::Construct(const FArguments& InArgs)
 			if (bOk)
 			{
 				UIState.bShowAuthModal = false;
-				if (GIPtr.IsValid() && !GIPtr->bClubSelected)
+                UIState.AuthPassword.Reset();
+                DynamicCardBrushes.Reset();
+                UIState.SaveBrowser.Reset();
+                UIState.WorldOpen=false;
+                UIState.bShowClubPickerModal=false;
+                UIState.PoolKey.Reset();
+                UIState.ClubSearch.Reset();
+                UIState.LastGachaResults.Reset();
+                UIState.CurrentPage=EYFPage::Hub;
+                if (GIPtr.IsValid() && !GIPtr->bClubSelected)
 				{
 					UIState.bShowClubPickerModal = true;
 					UIState.PickerLeagueId = TEXT("113");
@@ -139,11 +155,6 @@ void SFootballRootWidget::Construct(const FArguments& InArgs)
 				}
 				if (FParse::Param(FCommandLine::Get(), TEXT("YFSpiritDemo")) && GIPtr.IsValid())
 				{
-					GIPtr->ClubSpiritState.WinStreak = 5;
-					GIPtr->ClubSpiritState.ActiveSpirits.Reset();
-					YFTeamSpirit::GrantSpirit(GIPtr->ClubSpiritState, YFTeamSpirit::ID_PressAdvantage);
-					if (auto* A = YFTeamSpirit::FindActive(GIPtr->ClubSpiritState, YFTeamSpirit::ID_PressAdvantage)) A->ProgressCount = 2;
-					YFTeamSpirit::GrantSpirit(GIPtr->ClubSpiritState, YFTeamSpirit::ID_LongAwaitedWin);
 					UIState.bShowClubProfileModal = true;
 				}
 				if (FParse::Param(FCommandLine::Get(), TEXT("YFProgDemo")) && GIPtr.IsValid() && GIPtr->OwnedPlayers.Num() > 0)
@@ -281,6 +292,17 @@ SFootballRootWidget::~SFootballRootWidget()
 void SFootballRootWidget::Tick(const FGeometry& Geo, const double Now, const float Dt)
 {
 	SCompoundWidget::Tick(Geo, Now, Dt);
+#if WITH_EDITOR
+    if (FParse::Param(FCommandLine::Get(),TEXT("WorldReview")) && FParse::Param(FCommandLine::Get(),TEXT("YFUseStarterDB")) &&
+        GIPtr.IsValid() && MatchMgrPtr.IsValid()) WorldReview::Step(MakeCtx());
+#endif
+    UIState.SaveTimer+=Dt;
+    if (UIState.SaveTimer>=15 && !UIState.SaveBrowser && GIPtr.IsValid() && !UIState.bGachaPullPending && !UIState.bGachaAnimating &&
+        MatchMgrPtr.IsValid() && MatchMgrPtr->GetViewMode()==EAppViewMode::HubStadiumVista)
+    {
+        UIState.SaveTimer=0;
+        GIPtr->FlushCareer();
+    }
 	// Smooth cubic slide animation for Hub dual sidebars -> Panorama mode
 	const float TargetSlide = (UIState.CurrentPage == EYFPage::Hub && UIState.bHubPanoramaMode) ? 1.f : 0.f;
 	if (!FMath::IsNearlyEqual(UIState.HubSlideProgress, TargetSlide, 0.002f))
@@ -543,6 +565,8 @@ void SFootballRootWidget::Tick(const FGeometry& Geo, const double Now, const flo
 		}
 		const bool bLive = (MatchMgrPtr->GetViewMode() == EAppViewMode::Live3DMatch);
 		const bool bTour = MatchMgrPtr->GetViewMode()==EAppViewMode::VenueTour;
+        const bool Flying=!MatchMgrPtr->FlightTo.IsEmpty();
+        if(Flying!=bLastFlight) { bLastFlight=Flying; bPendingRefresh=true; }
         if(bTour!=bLastWasTour) { bLastWasTour=bTour; bPendingRefresh=true; }
         const bool bDrill = (MatchMgrPtr->GetViewMode() == EAppViewMode::TrainingPenalty || MatchMgrPtr->GetViewMode() == EAppViewMode::TrainingCorner);
 		const bool bShowResult = bLive && !MatchMgrPtr->WaitingForPeriodPanel();
@@ -558,7 +582,12 @@ void SFootballRootWidget::Tick(const FGeometry& Geo, const double Now, const flo
                 UIState.bShowHalfTimeSquad=false;
                 UIState.SettlementTab=EMatchSettlementTab::Overview;
             }
-			bLastWasHalfTime = bHT;
+			if (!bHT && bLastWasHalfTime)
+            {
+                UIState.bShowHalfTimeSquad=false;
+                UIState.SelectedSubBenchOwnedIdx=-1;
+            }
+            bLastWasHalfTime = bHT;
 			bLastWasFullTime = bFT;
 #if WITH_EDITOR
             if (bPaused && !bLastWasPaused && FParse::Param(FCommandLine::Get(),TEXT("Views46")))
@@ -613,7 +642,8 @@ void SFootballRootWidget::NavigateTo(EYFPage Page)
 	}
 	if (GIPtr.IsValid() && GIPtr->IsAuthenticated())
 	{
-		if (Page == EYFPage::Market) GIPtr->RefreshServerPools();
+		if (!UIState.bGachaPullPending) GIPtr->FlushCareer();
+        if (Page == EYFPage::Market) GIPtr->RefreshServerPools();
 		if (Page == EYFPage::Events) GIPtr->RefreshServerEvents();
 	}
 	RefreshAllUI();
@@ -701,20 +731,20 @@ void SFootballRootWidget::StartMatchFromUI(bool bHumanControl)
         GIPtr->PendingEventId.Reset();
         GIPtr->PendingStageId.Reset();
     }
-    GIPtr->ResolveMatchVenue(GIPtr->ActiveOpponentClubId);
+    if (GIPtr->PendingEventId.IsEmpty() && !GIPtr->IsMatchDayToday()) return;
+    GIPtr->MatchRequestTicks=FDateTime::UtcNow().GetTicks();
+    GIPtr->ResolveMatchVenue(GIPtr->ActiveOpponentClubId,GIPtr->MatchRequestTicks);
 	MatchMgrPtr->PrepareMatchMetadata(GIPtr->ActiveOpponentClubId);
 	UIState.bExtraTimeIfDraw = false;
     UIState.bShootoutIfDraw = false;
     UIState.bExtraTimeSubstitution = false;
     if (GIPtr->PendingEventId.IsEmpty())
-    for (const auto& Cup : GIPtr->UserCupFixtures)
+    if (const auto* Cup=GIPtr->TodayCup())
     {
-        if (Cup.DayOfSeason != GIPtr->CalendarDayOfSeason) continue;
-        const auto& Round=Cup.RoundName;
+        const auto& Round=Cup->RoundName;
         UIState.bExtraTimeIfDraw = (Round==TEXT("决赛") || Round==TEXT("Final") ||
             Round.Contains(TEXT("单场淘汰"))) && !Round.Contains(TEXT("首回合"));
         UIState.bShootoutIfDraw = UIState.bExtraTimeIfDraw;
-        break;
     }
     UIState.PreMatchReturnPage = (UIState.CurrentPage == EYFPage::PreMatchLineup) ? EYFPage::Hub : UIState.CurrentPage;
 	UIState.bMatchmakingActive = true;
@@ -794,22 +824,10 @@ const FSlateBrush* SFootballRootWidget::GetCrestBrush(const FString& RelCrestPat
 	return B.Get();
 }
 
-const FSlateBrush* SFootballRootWidget::GetRemoteBrush(const FString& UrlOrPath)
-{
-	if (UrlOrPath.IsEmpty() || !GIPtr.IsValid()) return FYFStyle::WhiteBrush();
-	if (auto* F = DynamicRemoteBrushes.Find(UrlOrPath)) return F->Get();
-	UTexture2D* Tex = GIPtr->GetOrLoadRemoteTexture(UrlOrPath);
-	if (!Tex) return FYFStyle::WhiteBrush();
-	TSharedPtr<FSlateBrush> B = MakeShared<FSlateBrush>();
-	B->SetResourceObject(Tex);
-	B->ImageSize = FVector2D(150.f, 200.f);
-	B->DrawAs = ESlateBrushDrawType::Image;
-	DynamicRemoteBrushes.Add(UrlOrPath, B);
-	return B.Get();
-}
 
 TSharedRef<SWidget> SFootballRootWidget::BuildRootLayout()
 {
+    if(MatchMgrPtr.IsValid() && !MatchMgrPtr->FlightTo.IsEmpty()) return YFFlight(MakeCtx());
     if(MatchMgrPtr.IsValid() && MatchMgrPtr->GetViewMode()==EAppViewMode::VenueTour)
         return YFBuildTourView(MakeCtx());
 	if (MatchMgrPtr.IsValid() && MatchMgrPtr->GetViewMode() == EAppViewMode::Live3DMatch)
@@ -838,7 +856,8 @@ TSharedRef<SWidget> SFootballRootWidget::BuildRootLayout()
 		false;
 #endif
 	const bool bAuth = (GI && GI->IsAuthenticated()) || bEditorPreview;
-	const EYFPage EffectivePage = bAuth ? UIState.CurrentPage : EYFPage::Hub;
+	if (UIState.WorldOpen && GI && (GI->IsAuthenticated() || UIState.bShowClubPickerModal)) return YFWorld(MakeCtx());
+    const EYFPage EffectivePage = bAuth ? UIState.CurrentPage : EYFPage::Hub;
 
 	if (MatchMgrPtr.IsValid())
 	{
@@ -936,7 +955,7 @@ TSharedRef<SWidget> SFootballRootWidget::BuildRootLayout()
 	{
 		RootOverlay->AddSlot() [ BuildAuthModalOverlay() ];
 	}
-	if (UIState.bShowClubPickerModal)
+	if (UIState.bShowClubPickerModal && GI && GI->IsAuthenticated())
 	{
 		RootOverlay->AddSlot() [ YFBuildClubPickerModal(MakeCtx()) ];
 	}
@@ -954,15 +973,6 @@ TSharedRef<SWidget> SFootballRootWidget::BuildRootLayout()
 TSharedRef<SWidget> SFootballRootWidget::BuildAuthModalOverlay()
 {
 	const bool bReg = UIState.bAuthRegisterMode;
-	auto VenueButtons = SNew(SWrapBox).UseAllottedSize(true);
-	if (bReg) for (const auto& Venue : YFVenues::All())
-	{
-		VenueButtons->AddSlot().Padding(2,3)
-		[ SNew(SYFNeoButton).Label(Venue.Label).Variant(UIState.RegisterVenue == Venue.Id ? EYFButtonVariant::Lime : EYFButtonVariant::Navy)
-		  .MinHeight(32).FontSize(11).OnClicked(FOnClicked::CreateLambda([this, Id=Venue.Id](){
-			UIState.RegisterVenue = Id; RefreshAllUI(); return FReply::Handled();
-		  })) ];
-	}
 	return SNew(SBorder)
 		.BorderImage(FYFStyle::WhiteBrush())
 		.BorderBackgroundColor(FYFStyle::WithAlpha(FYFStyle::NavyDeep(), 0.56f))
@@ -986,7 +996,7 @@ TSharedRef<SWidget> SFootballRootWidget::BuildAuthModalOverlay()
 						+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
 						[ SNew(STextBlock).Text(FText::FromString(bReg ? TEXT("注册") : TEXT("登录"))).Font(FYFStyle::Font(17, true)).ColorAndOpacity(FYFStyle::Navy()) ]
 						+ SHorizontalBox::Slot().AutoWidth()
-						[ SNew(SYFNeoButton).Label(TEXT("关闭")).MinHeight(26.f).FontSize(10).ShadowOffset(1.5f).OnClicked(FOnClicked::CreateLambda([this]() { UIState.bShowAuthModal = false; RefreshAllUI(); return FReply::Handled(); })) ]
+						[ SNew(SYFNeoButton).Label(TEXT("关闭")).MinHeight(26.f).FontSize(10).ShadowOffset(1.5f).OnClicked(FOnClicked::CreateLambda([this]() { if (!GIPtr->bIsSyncing) UIState.bShowAuthModal = false; RefreshAllUI(); return FReply::Handled(); })) ]
 					]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 12.f, 0.f, 4.f)
 					[ SNew(STextBlock).Text(FText::FromString(TEXT("服务器地址"))).Font(FYFStyle::Font(10, true)).ColorAndOpacity(FYFStyle::Muted()) ]
@@ -1009,13 +1019,6 @@ TSharedRef<SWidget> SFootballRootWidget::BuildAuthModalOverlay()
 						SNew(SEditableTextBox).IsPassword(true).Text(FText::FromString(UIState.AuthPassword)).Font(FYFStyle::Font(12))
 						.OnTextChanged(FOnTextChanged::CreateLambda([this](const FText& T) { UIState.AuthPassword = T.ToString(); }))
 					]
-					+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 10.f, 0.f, 0.f)
-					[
-						SNew(SHorizontalBox).Visibility(bReg ? EVisibility::Visible : EVisibility::Collapsed)
-						+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0,0,12,0)
-						[ SNew(STextBlock).Text(FText::FromString(TEXT("主场"))).Font(FYFStyle::Font(12,true)).ColorAndOpacity(FYFStyle::Navy()) ]
-						+ SHorizontalBox::Slot().FillWidth(1)[ VenueButtons ]
-					]
 					+ SVerticalBox::Slot().AutoHeight().Padding(0,4,0,0)
 					[
 						!UIState.AuthMessage.IsEmpty()
@@ -1034,7 +1037,7 @@ TSharedRef<SWidget> SFootballRootWidget::BuildAuthModalOverlay()
 								UIState.AuthMessage = TEXT("正在连接服务器…");
 								UIState.bAuthMsgIsError = false;
 								if (UIState.bAuthRegisterMode)
-									GIPtr->RegisterPlayer(UIState.AuthUsername, UIState.AuthPassword, TEXT(""), UIState.AuthServerUrl, UIState.RegisterVenue);
+									GIPtr->RegisterPlayer(UIState.AuthUsername, UIState.AuthPassword, TEXT(""), UIState.AuthServerUrl);
 								else
 									GIPtr->LoginPlayer(UIState.AuthUsername, UIState.AuthPassword, UIState.AuthServerUrl);
 								RefreshAllUI();

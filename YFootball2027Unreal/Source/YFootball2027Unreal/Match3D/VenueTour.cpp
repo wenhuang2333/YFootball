@@ -1,4 +1,6 @@
 #include "VenueTour.h"
+#include "Data/YFootballGameInstance.h"
+#include "Data/FootballVenues.h"
 #include "Match3D/FootballMatchManager.h"
 #include "Match3D/SupporterSection.h"
 #include "Animation/AnimSequence.h"
@@ -28,7 +30,7 @@ TConstArrayView<FTourPlace> FVenueTour::Places()
         {TEXT("bayern"), TEXT("拜仁青训园区"), TEXT("/Game/MunichArena/L_FCBayernCampus"), 6, {}, 300, {78,-108,53}},
         {TEXT("wembley"), TEXT("温布利"), TEXT("/Game/WembleyPark/Maps/L_Wembley_Geometry"), -1, {}, 75},
         {TEXT("st_georges"), TEXT("圣乔治公园"), TEXT("/Game/WembleyPark/Maps/L_StGeorgesPark_Geometry"), 9, {}, 515, {-420,-112,42}},
-        {TEXT("san_siro"), TEXT("圣西罗"), TEXT("/Game/SanSiro/L_SanSiro"), -1, {}, 75},
+        {TEXT("san_siro"), TEXT("梅阿查（圣西罗）"), TEXT("/Game/SanSiro/L_SanSiro"), -1, {}, 75},
         {TEXT("appiano"), TEXT("阿皮亚诺训练中心"), TEXT("/Game/SanSiro/L_Appiano"), 11, {}, 185, {-68,24,-118}},
         {TEXT("interello"), TEXT("因特雷洛青训基地"), TEXT("/Game/SanSiro/L_Interello"), 11, {}, 235, {74,48,49}},
         {TEXT("maracana"), TEXT("马拉卡纳"), TEXT("/Game/Rio2027/Maracana/Streaming/L_MaracanaRio"), -1, {}, 75},
@@ -37,13 +39,16 @@ TConstArrayView<FTourPlace> FVenueTour::Places()
     return MakeArrayView(All);
 }
 
-bool AFootballMatchManager::EnterTour(bool Academy)
+bool AFootballMatchManager::EnterTour(bool Academy,const FString& Destination)
 {
     if(CurrentMode!=EAppViewMode::HubStadiumVista && CurrentMode!=EAppViewMode::YouthAcademy3D) return false;
     EnsureSceneActorsSpawned();
     auto Visit=MakeShared<FVenueTour>();
-    if(!MainCameraActor || !Visit->Start(*this,SelectGround(false),Academy)) return false;
+    const auto* GI=Cast<UYFootballGameInstance>(GetGameInstance());
+    if (!Destination.IsEmpty() && (Academy || !GI || !GI->CanVisit(Destination))) return false;
+    if(!MainCameraActor || !Visit->Start(*this,Destination.IsEmpty()?SelectGround(false):Destination,Academy)) return false;
     Tour=Visit;
+    if(GI) StartFlight(GI->HomeVenue,Destination);
     CurrentMode=EAppViewMode::VenueTour;
     return true;
 }
@@ -52,6 +57,7 @@ void AFootballMatchManager::ExitTour()
 {
     if(!Tour) return;
     const bool Academy=Tour->ReturnToAcademy;
+    FlightTo.Reset();
     Tour->Stop();
     Tour.Reset();
     if(Academy) EnterAcademy3DMode();
@@ -63,12 +69,32 @@ void AFootballMatchManager::ExitTour()
 bool FVenueTour::Start(AFootballMatchManager& Manager,const FString& Home,bool Academy)
 {
     ReturnToAcademy=Manager.GetViewMode()==EAppViewMode::YouthAcademy3D;
+    if(Academy!=ReturnToAcademy) return false;
+    int32 Requested=INDEX_NONE;
+    for(int I=0;I<Places().Num();++I)
+    {
+        const FTourPlace& Site=Places()[I];
+        if(Site.Campus()!=Academy) continue;
+        if(Home==(Academy?Places()[Site.Stadium].Key:Site.Key)) { Requested=I; break; }
+    }
+#if WITH_EDITOR
+    if(FParse::Param(FCommandLine::Get(),TEXT("VenueTourReview")))
+        FParse::Value(FCommandLine::Get(),TEXT("TourStart="),Requested);
+#endif
+    bool Survey=false;
+#if WITH_EDITOR
+    Survey=FParse::Param(FCommandLine::Get(),TEXT("VenueTourReview")) &&
+           (FParse::Param(FCommandLine::Get(),TEXT("TourBake")) || FParse::Param(FCommandLine::Get(),TEXT("TourSurvey")));
+#endif
+    if(!Places().IsValidIndex(Requested) || (!Survey && !Available(Requested))) return false;
     auto* Mesh=LoadObject<USkeletalMesh>(nullptr,TEXT("/Game/VenueTour/V002/Manager.Manager"));
     if(!Mesh) return false;
-    const TCHAR* Names[]={TEXT("Idle"),TEXT("Walk"),TEXT("Run")};
-    for(int K=0;K<3;++K)
+    const TCHAR* Names[]={TEXT("Idle"),TEXT("Walk"),TEXT("Run"),TEXT("Jump"),TEXT("WalkJump"),TEXT("RunJump"),
+        TEXT("WalkOver"),TEXT("RunOver"),TEXT("TapL"),TEXT("TapR"),TEXT("DriveL"),TEXT("DriveR")};
+    static_assert(UE_ARRAY_COUNT(Names)==UE_ARRAY_COUNT(Clips));
+    for(int K=0;K<UE_ARRAY_COUNT(Names);++K)
     {
-        Clips[K].Reset(LoadObject<UAnimSequence>(nullptr,*FString::Printf(TEXT("/Game/VenueTour/V001/%s.%s"),Names[K],Names[K])));
+        Clips[K].Reset(LoadObject<UAnimSequence>(nullptr,*FString::Printf(TEXT("/Game/VenueTour/%s/%s.%s"),K<3?TEXT("V001"):K<WalkOver?TEXT("Jump003"):TEXT("Foot004"),Names[K],Names[K])));
         if(!Clips[K] || Clips[K]->GetSkeleton()!=Mesh->GetSkeleton()) return false;
     }
     Body=NewObject<UPoseableMeshComponent>(&Manager);
@@ -95,10 +121,7 @@ bool FVenueTour::Start(AFootballMatchManager& Manager,const FString& Home,bool A
     SavedFov=TourCamera->FieldOfView;
     Settings.bOverride_MotionBlurAmount=true;
     Settings.MotionBlurAmount=0.f;
-    for(int I=0;I<Places().Num();++I)
-        if(Home==Places()[I].Key) Index=I;
-    const int32 Requested=Index+(Academy?1:0);
-    Choose(Available(Requested)?Requested:0);
+    Choose(Requested);
     return true;
 }
 
@@ -121,6 +144,9 @@ void FVenueTour::Stop()
 void FVenueTour::Choose(int32 Destination)
 {
     if(!Places().IsValidIndex(Destination) || !Body.IsValid()) return;
+    EndJump();
+    Outside=false; Drill=INDEX_NONE;
+    City=false; CityFloor={};
     Index=Destination;
     Body->SetVisibility(false);
     Stations.Clear();
@@ -131,13 +157,6 @@ void FVenueTour::Choose(int32 Destination)
 #if WITH_EDITOR
     Frames=WaitFrames=0;
 #endif
-}
-
-void FVenueTour::PairedGround()
-{
-    const int32 Other=Place().Campus()?Place().Stadium:Index+1;
-    if(Available(Other)) Choose(Other);
-    else Menu=true;
 }
 
 bool FVenueTour::Prepare(AFootballMatchManager& Manager)
@@ -151,11 +170,28 @@ bool FVenueTour::Prepare(AFootballMatchManager& Manager)
         It->SetActorHiddenInGame(true);
     }
 #if WITH_EDITOR
+    if (FParse::Param(FCommandLine::Get(),TEXT("TourCity")) && FParse::Param(FCommandLine::Get(),TEXT("TourBake")) &&
+        FParse::Param(FCommandLine::Get(),TEXT("VenueTourReview")))
+    {
+        if (Place().Campus()) { Ready=true; return true; }
+        auto District=Place();
+        District.HalfSize=CityRadius;
+        Ready=CityFloor.Survey(Manager.GetWorld(),District,ExteriorGate(),Manager.VenueLevel?Manager.VenueLevel->GetLoadedLevel():nullptr);
+        return Ready;
+    }
     if((FParse::Param(FCommandLine::Get(),TEXT("TourBake")) || FParse::Param(FCommandLine::Get(),TEXT("TourSurvey"))) &&
         FParse::Param(FCommandLine::Get(),TEXT("VenueTourReview")))
         if(!Floor.Survey(Manager.GetWorld(),Place(),Centre,Manager.VenueLevel?Manager.VenueLevel->GetLoadedLevel():nullptr)) return false;
 #endif
     if(!Floor.Load(Place(),Centre)) return false;
+    if (!Place().Campus())
+    {
+        auto District=Place();
+        District.HalfSize=CityRadius;
+        const FString Key=FString(Place().Key)+TEXT("_city");
+        District.Key=*Key;
+        CityFloor.Load(District,ExteriorGate());
+    }
 #if WITH_EDITOR
     if(FParse::Param(FCommandLine::Get(),TEXT("TourBake")) && FParse::Param(FCommandLine::Get(),TEXT("VenueTourReview")))
     {
@@ -178,6 +214,11 @@ bool FVenueTour::Prepare(AFootballMatchManager& Manager)
 void FVenueTour::Reset()
 {
     if(Floor.Heights.IsEmpty() || Failed || !Body.IsValid()) return;
+    EndJump();
+    Outside=City=false;
+    Drill=INDEX_NONE;
+    InnerGate=Centre+FVector(Index==0?-4200.:0.,3480.,0.);
+    if (!Floor.Height(InnerGate,InnerGate.Z,2)) InnerGate=Centre+FVector(0,3300,0);
     Point=Centre+FVector(-1550,-1780,0);
     if(!Floor.Height(Point,Point.Z,2) || Stations.Blocks(Point,40.,false))
     {
@@ -245,6 +286,8 @@ void FVenueTour::VisitWalkway()
 
 void FVenueTour::Arrive(const FVector& P,float Heading,const TCHAR* Label)
 {
+    EndJump();
+    Outside=City=false; Drill=INDEX_NONE;
     Point=P;
 #if WITH_EDITOR
     if(FParse::Param(FCommandLine::Get(),TEXT("VenueTourReview")))
@@ -261,39 +304,231 @@ void FVenueTour::Arrive(const FVector& P,float Heading,const TCHAR* Label)
     NoticeTime=1.5f;
 }
 
+// The original floor maps cover only the bowl. Each exit leads to a separate
+// short stretch of existing pedestrian deck, well inside the scenery limits.
+FVector FVenueTour::ExteriorGate() const
+{
+    switch(Index)
+    {
+        case 2: return {0,11078,-20.8};         // Madrid entrance promenade
+        case 4: return {300,12600,-1.7};        // Barcelona check-in
+        case 6: return {-14800,3400,380.5};     // Munich upper esplanade
+        case 9: return {750,-14600,801};        // Olympic Way deck
+        case 11: return {13216,0,-14};          // Milan east path
+        case 14: return {-18176,696,-14};       // Rio visitor lane
+        default: return {10400,775,1.6};
+    }
+}
+
+bool FVenueTour::Ground(const FVector& At,double& Height,int Radius) const
+{
+    if (City && Outside) return CityFloor.Height(At,Height,Radius);
+    if (!Outside) return Floor.Height(At,Height,Radius);
+    const FVector Gate=ExteriorGate();
+    const FVector Diff=At-Gate;
+    const bool AlongX=Index==2 || Index==6 || Index==14;
+    const double Long=FMath::Abs(AlongX?Diff.X:Diff.Y);
+    const double Across=FMath::Abs(AlongX?Diff.Y:Diff.X);
+    const double Half=Index==4?240.:Index==2 || Index==11?2200.:Index==6?850.:Index==9?1050.:750.;
+    const double Border=Radius?45.:0.;
+    if (Long>Half-Border || Across>(Index==4?210.:Index==9?190.:310.)-Border) return false;
+    Height=Gate.Z;
+    return true;
+}
+
+int32 FVenueTour::NearbyStation() const
+{
+    if (Outside) return INDEX_NONE;
+    FVector P;float Angle;
+    for(int32 I=0;I<FTrainingStations::NumStations;++I)
+        if (Stations.Approach(I,P,Angle) && FVector::Dist2D(Point,P)<260.) return I;
+    return INDEX_NONE;
+}
+
 void FVenueTour::Control(APlayerController& PC,float Dt)
 {
     auto Just=[&](const FKey& Key){ return PC.WasInputKeyJustPressed(Key); };
     auto Held=[&](const FKey& Key){ return PC.IsInputKeyDown(Key)?1.f:0.f; };
-    if(Just(EKeys::M)) Menu=!Menu;
+    if(Just(EKeys::M)) { Menu=!Menu; Cursor=false; }
+    if(Ready && !Place().Campus() && Just(EKeys::C)) { VisitCity(); return; }
     Input=FVector2D::ZeroVector;
+    if(Ready && !Place().Campus() && Just(EKeys::V))
+    {
+        City=false;
+        if (Outside) Arrive(ExteriorGate(),180.f,TEXT("大门外侧"));
+        else Arrive(InnerGate,-90.f,TEXT("球员通道 · E 走出球场"));
+        Outside=FVector::Dist2D(Point,InnerGate)>100.;
+        return;
+    }
     if(Just(EKeys::G)) { VisitWalkway(); return; }
-    const int32 Station=FTrainingStations::Shortcut(PC);
-    if(Station!=INDEX_NONE) { VisitStation(Station); return; }
+    const int32 Shortcut=FTrainingStations::Shortcut(PC);
+    if(Shortcut!=INDEX_NONE) { VisitStation(Shortcut); return; }
     if(Menu) return;
-    if(Just(EKeys::F)) { PairedGround(); return; }
     if(!Ready) return;
     if(Just(EKeys::R)) { Reset(); return; }
+    if(JumpClip==INDEX_NONE && Just(EKeys::E))
+    {
+        if (!Place().Campus() && FVector::Dist2D(Point,Outside?ExteriorGate():InnerGate)<265.)
+        {
+            if (Outside) Arrive(InnerGate,-90.f,TEXT("回到场内"));
+            else
+            {
+                City=false;
+                const FVector Gate=ExteriorGate();
+                Arrive(Gate,float((-Gate).Rotation().Yaw),TEXT("入口广场 · V 回到大门"));
+                Outside=true;
+            }
+            return;
+        }
+        const int32 Station=NearbyStation();
+        if (Station!=INDEX_NONE)
+        {
+            Drill=Station;
+            DrillTime=0;
+            NoticeTime=0;
+            Stations.Trigger(Station);
+        }
+    }
     if(Just(EKeys::LeftControl) || Just(EKeys::RightControl)) Running=!Running;
     Input=FVector2D(Held(EKeys::W)-Held(EKeys::S),Held(EKeys::D)-Held(EKeys::A)).GetSafeNormal();
+    if(Just(EKeys::SpaceBar) && JumpClip==INDEX_NONE) BeginJump();
     float DX=0,DY=0;
-    if(Held(EKeys::RightMouseButton)) PC.GetInputMouseDelta(DX,DY);
+    if(!Cursor && !Menu) PC.GetInputMouseDelta(DX,DY);
     Yaw=FRotator::NormalizeAxis(Yaw+DX*.36f+(Held(EKeys::Right)-Held(EKeys::Left))*105.f*Dt);
     Pitch=FMath::Clamp(Pitch+DY*.31f+(Held(EKeys::Up)-Held(EKeys::Down))*60.f*Dt,-48.f,14.f);
     Zoom=FMath::Clamp(Zoom+36.f*(int(Just(EKeys::MouseScrollDown))-int(Just(EKeys::MouseScrollUp))),134.f,650.f);
 }
 
+void FVenueTour::EndJump()
+{
+    JumpClip=KickClip=INDEX_NONE;
+    JumpTime=JumpLift=KickTime=KickYaw=0.f;
+    FollowThrough=false;
+    Crossing={};
+}
+
+void FVenueTour::BeginJump()
+{
+    if(Stations.UnderRoof(Point))
+    {
+        Hint=TEXT("顶棚较低，请到空地跳跃");
+        NoticeTime=1.3f;
+        return;
+    }
+    EndJump();
+    JumpClip=Input.IsNearlyZero()?3:Running?5:4;
+    JumpTime=JumpLift=0.f;
+    Speed=JumpClip==3?0.f:JumpClip==4?142.f:378.f;
+    if(Speed<=0.f) return;
+    Facing=FRotator::NormalizeAxis(Yaw+float(FVector(Input,0).Rotation().Yaw));
+    const FVector Dir=FRotator(0,Facing,0).Vector();
+    const FTourCrossing Plan=Stations.PlanCrossing(Point,Dir,Running);
+    if(Plan.Target==INDEX_NONE) return;
+    const float Total=Plan.Plant+Plan.Flight;
+    const int Count=FMath::CeilToInt(Total/6.f);
+    for(int I=1;I<=Count;++I)
+    {
+        const FVector P=Point+Dir*(Total*I/Count);
+        double Z;
+        if(!Ground(P,Z) || FMath::Abs(Z-Point.Z)>5. || Stations.UnderRoof(P)) return;
+    }
+    Crossing=Plan;
+    JumpClip=Running?RunOver:WalkOver;
+}
+
+float FVenueTour::CrossingTravel(float Time) const
+{
+    const float Frame=Time*60.f;
+    const float Plant=FMath::Clamp(Frame/10.f,0.f,1.f);
+    const float Air=FMath::Clamp((Frame-10.f)/36.f,0.f,1.f);
+    const float Travel=FMath::Lerp(Air,FMath::SmoothStep(0.f,1.f,Air),.35f);
+    return Crossing.Plant*Plant+Crossing.Flight*Travel;
+}
+
+void FVenueTour::UpdateKick(float Dt,const FVector& Dir,const FTourStrike& Strike)
+{
+    if(JumpClip!=INDEX_NONE) return;
+    if(FollowThrough && !Strike.Hit)
+    {
+        KickTime+=Dt;
+        if(KickTime<Clips[KickClip]->GetPlayLength()) return;
+        FollowThrough=false;
+    }
+    FTourStrike Cue=Strike;
+    if(!Cue.Hit && !Stations.Anticipate(Point,Dir,Speed,Cue))
+    {
+        KickClip=INDEX_NONE;
+        return;
+    }
+    const float Side=float(FVector::CrossProduct(Dir,Cue.ToBall).Z);
+    const bool Right=FMath::Abs(Side)<2.f?Phase<.5f:Side>0.f;
+    const bool Drive=Cue.Running;
+    const float Impact=(Drive?8.f:10.f)/60.f;
+    KickClip=Drive?(Right?DriveR:DriveL):(Right?TapR:TapL);
+    KickTime=FMath::Max(0.f,Impact-Cue.Lead);
+    FollowThrough=Cue.Hit;
+    const float Angle=FMath::RadiansToDegrees(FMath::Atan2(Side,float(FVector::DotProduct(Dir,Cue.ToBall))));
+    KickYaw=FMath::Clamp(Angle-(Right?13.f:-13.f),-30.f,30.f);
+#if WITH_EDITOR
+    if(Cue.Hit && FParse::Param(FCommandLine::Get(),TEXT("TourFootwork")))
+        UE_LOG(LogTemp,Display,TEXT("TOUR kick %s speed=%.1f offset=%.1f"),*Clips[KickClip]->GetName(),Speed,Side);
+#endif
+}
+
+// Vertical motion is already baked into the pelvis. Only the foot clearance
+// and a lightly damped camera follow should depend on the airborne interval.
+float FVenueTour::Clearance(float Time) const
+{
+    if(JumpClip==INDEX_NONE) return 0.f;
+    const float Frame=Time*60.f;
+    if(Crossing.Target!=INDEX_NONE)
+    {
+        // Lower envelope of both skinned shoe soles, sampled at 60 Hz in
+        // check_foot.py. Frames 10 and 46 are takeoff and landing.
+        static constexpr float Sole[]={0,5.6f,12.4f,19.8f,27.3f,34.4f,40.5f,45.8f,50.9f,55.5f,59.8f,63.6f,
+            67,69.7f,72.1f,74.1f,75.7f,76.8f,77.1f,76.7f,74.7f,72.1f,69.1f,65.8f,62.2f,58.2f,53.8f,
+            48.9f,43.8f,38.7f,33.5f,28.2f,22.5f,16.6f,10.8f,5.2f,0};
+        if(Frame<=10.f || Frame>=46.f) return 0.f;
+        const int I=FMath::FloorToInt(Frame)-10;
+        return FMath::Lerp(Sole[I],Sole[I+1],FMath::Frac(Frame));
+    }
+    if(JumpClip==3)
+    {
+        const float U=FMath::Clamp((Frame-27.f)/32.f,0.f,1.f);
+        return 32.f*FMath::Square(FMath::Sin(PI*U));
+    }
+    const float Start=JumpClip==4?12.f:10.f;
+    const float End=JumpClip==4?38.f:44.f;
+    return FMath::Max(0.f,.5f*980.665f*(Frame-Start)*(End-Frame)/3600.f);
+}
+
 void FVenueTour::Move(float Dt)
 {
     const bool Moving=!Input.IsNearlyZero() && !Menu;
-    if(Menu) Speed=0.f;
-    const FVector Direction=Moving?FRotator(0,Yaw,0).RotateVector(FVector(Input,0)):FVector::ZeroVector;
-    if(Moving) Facing=FMath::FixedTurn(Facing,float(Direction.Rotation().Yaw),Dt*620.f);
-    Speed=FMath::FInterpConstantTo(Speed,Moving?(Running?378.f:142.f):0.f,Dt,Moving?960.f:1550.f);
+    if(JumpClip!=INDEX_NONE && JumpTime>=Clips[JumpClip]->GetPlayLength()) EndJump();
+    if(JumpClip==INDEX_NONE)
+    {
+        if(Menu) Speed=0.f;
+        const FVector Direction=Moving?FRotator(0,Yaw,0).RotateVector(FVector(Input,0)):FVector::ZeroVector;
+        if(Moving) Facing=FMath::FixedTurn(Facing,float(Direction.Rotation().Yaw),Dt*620.f);
+        Speed=FMath::FInterpConstantTo(Speed,Moving?(Running?378.f:142.f):0.f,Dt,Moving?960.f:1550.f);
+    }
+    else if(Crossing.Target!=INDEX_NONE && JumpTime<46.f/60.f)
+    {
+        Speed=(CrossingTravel(JumpTime+Dt)-CrossingTravel(JumpTime))/FMath::Max(.0001f,Dt);
+    }
+    else if(JumpClip!=3 && JumpTime>=(JumpClip==4?38.f:44.f)/60.f)
+    {
+        Speed=FMath::FInterpConstantTo(Speed,Moving?(Running?378.f:142.f):0.f,Dt,1550.f);
+    }
     const FVector Start=Point;
     // Subdivide hitches, slide along fences and reject jumps between unrelated levels.
     const int Steps=FMath::Max(1,FMath::CeilToInt(Speed*Dt/8.f));
-    const FVector Delta=FRotator(0,Facing,0).Vector()*(Speed*Dt/Steps);
+    const FVector Dir=FRotator(0,Facing,0).Vector();
+    const FVector Delta=Dir*(Speed*Dt/Steps);
+    FTourStrike Strike;
+    Strike.Running=Running;
+    Strike.Recovering=FollowThrough;
     for(int N=0;N<Steps && Speed>0;++N)
     {
         auto Try=[&](FVector D)
@@ -302,16 +537,50 @@ void FVenueTour::Move(float Dt)
             FVector Next=Point+D;
             const FVector Local=Next-Centre;
             if(!Place().Campus() && FMath::Abs(Local.X)>5200 && FMath::Abs(Local.X)<5600 && FMath::Abs(Local.Y)<415) return false;
-            if(Stations.Blocks(Next,34.,false) || !Floor.Height(Next,Next.Z) || FMath::Abs(Next.Z-Point.Z)>19) return false;
+            if(!Ground(Next,Next.Z) || FMath::Abs(Next.Z-Point.Z)>19) return false;
+            const float Lift=Clearance(JumpTime+Dt*(N+1)/Steps);
+            if(JumpClip!=INDEX_NONE && Stations.UnderRoof(Next)) return false;
+            if(Stations.Contact(Point,Next,Speed,Lift,Crossing.Target,JumpClip==INDEX_NONE?&Strike:nullptr)) return false;
             Point=Next;
             return true;
         };
-        if(!Try(Delta) && !Try({Delta.X,0,0}) && !Try({0,Delta.Y,0})) break;
+        if(Try(Delta)) continue;
+        if(Strike.Hit || Crossing.Target!=INDEX_NONE) break;
+        if(!Try({Delta.X,0,0}) && (Strike.Hit || !Try({0,Delta.Y,0}))) break;
     }
     const float Distance=FVector::Dist2D(Start,Point);
     const float Actual=Distance/FMath::Max(.0001f,Dt);
     NoticeTime-=Dt;
-    if(NoticeTime<=0) Hint=Moving && Speed>50 && Actual<12?TEXT("前方无法通行，试试沿边绕行"):TEXT("");
+    if(NoticeTime<=0) Hint=Moving && !Strike.Hit && Speed>50 && Actual<12?TEXT("前方无法通行，试试沿边绕行"):TEXT("");
+    if (NoticeTime<=0 && !Place().Campus() && FVector::Dist2D(Point,Outside?ExteriorGate():InnerGate)<265.)
+        Hint=Outside?TEXT("E 进入球场 · 沿入口步道参观"):TEXT("E 通过大门前往场外");
+    else if (NoticeTime<=0 && NearbyStation()!=INDEX_NONE)
+        Hint=FString::Printf(TEXT("E 使用器材 · %s"),FTrainingStations::Names()[NearbyStation()]);
+    if (Drill!=INDEX_NONE)
+    {
+        DrillTime+=Dt;
+        FVector Entry;float Heading;
+        Stations.Approach(Drill,Entry,Heading);
+        const FVector D=Point-Entry;
+        const bool Timed=Drill==1 || Drill==4;
+        const double Progress=Drill==1?D.Y:D.X;
+        const double Goal=Drill==1?1500.:2350.;
+        Hint=Timed?FString::Printf(TEXT("沿训练道前进  %.1f / %.1f 米    %.2f 秒"),FMath::Max(0.,Progress*.01),Goal*.01,DrillTime):
+            FString::Printf(TEXT("%s · 练习中  %.1f 秒"),FTrainingStations::Names()[Drill],DrillTime);
+        if (Timed ? Progress>=Goal : DrillTime>=2.4f)
+        {
+            Hint=FString::Printf(TEXT("%s · 已完成 %d 次    %.2f 秒"),FTrainingStations::Names()[Drill],++Reps[Drill],DrillTime);
+            NoticeTime=3.f;
+            Drill=INDEX_NONE;
+        }
+    }
+    if(JumpClip!=INDEX_NONE)
+    {
+        JumpTime+=Dt;
+        JumpLift=Clearance(JumpTime);
+    }
+    UpdateKick(Dt,Dir,Strike);
+    Stations.Step(Dt,Floor);
     Gait=FMath::FInterpConstantTo(Gait,FMath::Clamp(Actual/142.f,0.f,1.f),Dt,8.f);
     Stride=FMath::FInterpConstantTo(Stride,FMath::Clamp((Actual-142.f)/236.f,0.f,1.f),Dt,6.f);
     Phase=FMath::Frac(Phase+Distance/FMath::Lerp(142.f,252.f,Stride));
@@ -350,6 +619,9 @@ void FVenueTour::Pose(float Dt)
     if(Local.Num()!=Rest.Num()) return;
     const int Pelvis=Body->GetBoneIndex(TEXT("pelvis"));
     double TranslationScale=1.;
+    const float KickLength=KickClip==INDEX_NONE?0.f:Clips[KickClip]->GetPlayLength();
+    const float KickWeight=KickClip==INDEX_NONE?0.f:
+        FMath::SmoothStep(0.f,.09f,KickTime)*FMath::SmoothStep(0.f,.14f,KickLength-KickTime);
     for(int I=0;I<Local.Num();++I)
     {
         auto Sample=[&](int K,float T)
@@ -365,6 +637,14 @@ void FVenueTour::Pose(float Dt)
             if(Stride>0.f && Stride<1.f) Step.BlendWith(Sample(2,Phase),Stride);
             V.BlendWith(Step,Gait);
         }
+        if(JumpClip!=INDEX_NONE)
+        {
+            const float Length=Clips[JumpClip]->GetPlayLength();
+            const float Weight=FMath::SmoothStep(0.f,.12f,JumpTime)*FMath::SmoothStep(0.f,.16f,Length-JumpTime);
+            V.BlendWith(Sample(JumpClip,FMath::Min(JumpTime/Length,1.f)),Weight);
+        }
+        else if(KickWeight>0.f)
+            V.BlendWith(Sample(KickClip,FMath::Min(KickTime/KickLength,1.f)),KickWeight);
         // FBX stores the metre-to-centimetre conversion on the bind root, while
         // the in-place animation tracks carry unit scale. These clips have no scale keys.
         V.SetScale3D(Rest[I].GetScale3D());
@@ -381,7 +661,7 @@ void FVenueTour::Pose(float Dt)
     FVector Location=Point;
     Location.Z=FMath::FInterpTo(Body->GetComponentLocation().Z,Point.Z,Dt,26.f);
     if(Cut || FMath::Abs(Location.Z-Point.Z)>18.) Location.Z=Point.Z;
-    Body->SetWorldLocationAndRotation(Location,FRotator(0,Facing-90,0));
+    Body->SetWorldLocationAndRotation(Location,FRotator(0,Facing+KickYaw*KickWeight-90,0));
     Expression(Dt);
     // Publish exactly this step to the renderer. The arm follows the same step and
     // temporal AA gets a valid previous pose, except after a teleport.
@@ -393,7 +673,7 @@ void FVenueTour::Camera(AFootballMatchManager& Manager,float Dt)
 {
     const FRotator Look(Pitch,Yaw,0);
     const float Portrait=1.f-FMath::Clamp((Zoom-134.f)/132.f,0.f,1.f);
-    const FVector Pivot=Body->GetComponentLocation()+FVector(0,0,116.f+36.f*Portrait);
+    const FVector Pivot=Body->GetComponentLocation()+FVector(0,0,116.f+36.f*Portrait+.35f*JumpLift);
     // Offset over the right shoulder to leave the working face of the drill visible.
     const FVector Right=FRotator(0,Yaw,0).RotateVector(FVector::RightVector);
     FVector Target=Pivot;
@@ -401,7 +681,7 @@ void FVenueTour::Camera(AFootballMatchManager& Manager,float Dt)
     {
         const FVector Slide=Pivot+Right*S;
         double H;
-        if(Stations.Blocks(Slide,16.,true) || !Floor.Height(Slide,H,0)) break;
+        if(Stations.Blocks(Slide,16.,true) || !Ground(Slide,H,0)) break;
         Target=Slide;
     }
     const FVector Back=-Look.Vector();
@@ -409,7 +689,7 @@ void FVenueTour::Camera(AFootballMatchManager& Manager,float Dt)
     for(float S=24;S<Zoom;S+=12)
     {
         double Z;
-        if(Stations.Blocks(Target+Back*S,16.,true) || !Floor.Height(Target+Back*S,Z,0)) { Length=FMath::Max(58.f,S-18.f); break; }
+        if(Stations.Blocks(Target+Back*S,16.,true) || !Ground(Target+Back*S,Z,0)) { Length=FMath::Max(58.f,S-18.f); break; }
     }
     Arm=FMath::Min(Length,FMath::FInterpTo(Arm,Length,Dt,9.f));
     FVector Eye=Target+Back*Arm;
@@ -428,9 +708,15 @@ void FVenueTour::Camera(AFootballMatchManager& Manager,float Dt)
 
 void FVenueTour::Tick(AFootballMatchManager& Manager,float Dt,bool Visible)
 {
+    if(Film) { Roll(Manager,Dt,Visible); return; }
     if(Visible && !Ready && !Failed) Failed=!Prepare(Manager);
 #if WITH_EDITOR
-    if(FParse::Param(FCommandLine::Get(),TEXT("VenueTourReview"))) Review(Manager,Dt);
+    if(FParse::Param(FCommandLine::Get(),TEXT("VenueTourReview")))
+    {
+        if(FParse::Param(FCommandLine::Get(),TEXT("TourFootwork"))) Dt=1.f/60.f;
+        Review(Manager,Dt);
+        if(FParse::Param(FCommandLine::Get(),TEXT("TourBake"))) return;
+    }
 #endif
     if(!Ready || !Visible || !Body.IsValid()) return;
     Dt=FMath::Clamp(Dt,0.f,.1f);
@@ -474,21 +760,6 @@ void FVenueTour::Review(AFootballMatchManager& Manager,float Dt)
             K,Pressed?IE_Pressed:IE_Released,Pressed?1.f:0.f,false,FPlatformTime::Cycles64());
         PC->InputKey(Event);
     };
-    if(PendingPair!=INDEX_NONE)
-    {
-        if(Index!=PendingPair)
-        {
-            if(++Frames>452)
-            {
-                UE_LOG(LogTemp,Error,TEXT("TOUR pair failed %s"),Place().Key);
-                FPlatformMisc::RequestExit(false);
-            }
-            return;
-        }
-        Key(EKeys::F,false);
-        PendingPair=INDEX_NONE;
-        UE_LOG(LogTemp,Display,TEXT("TOUR pair reached %s"),Place().Key);
-    }
     auto Shot=[&](const FString& Label)
     {
         const auto Head=Body->GetBoneLocationByName(TEXT("head"),EBoneSpaces::WorldSpace);
@@ -516,6 +787,89 @@ void FVenueTour::Review(AFootballMatchManager& Manager,float Dt)
             StartTime=FPlatformTime::Seconds();
             check(!Manager.EnterTour(false));
             for(TActorIterator<ASupporterSection> It(Manager.GetWorld());It;++It) check(It->IsHidden());
+        }
+        if(N==7) Key(EKeys::F,true);
+        if(N==9) Key(EKeys::F,false);
+        if(FParse::Param(Args,TEXT("TourFootwork")))
+        {
+            // Approach the real lane and loose balls relative to the installed
+            // groups, including any venue-specific ground clearance adjustment.
+            if(N<10) return;
+            const int Case=(N-10)/68, Frame=(N-10)%68;
+            if(Case>=4) { if(Frame==0) Key(EKeys::BackSpace,true); return; }
+            FVector Entry;
+            float Heading;
+            const bool Run=(Case%2)==1;
+            const bool Jump=Case<2;
+            if(!Stations.Approach(Jump?1:2,Entry,Heading))
+            {
+                UE_LOG(LogTemp,Error,TEXT("TOUR FAILED footwork station"));
+                FPlatformMisc::RequestExit(false);
+                return;
+            }
+            const FVector Target=Entry+(Jump?(Run?FVector(-188,455,0):FVector(-125,1092,0)):
+                (Run?FVector(111,37,0):FVector(-207,37,0)));
+            if(Frame==0)
+            {
+                FVector Start=Target+FVector(Jump?0.:(Run?11.:-11.),Jump?(Run?-145.:-90.):-150.,0.);
+                if(!Floor.Height(Start,Start.Z)) UE_LOG(LogTemp,Error,TEXT("TOUR FAILED footwork start"));
+                Arrive(Start,90.f,TEXT("训练区"));
+                Running=Run;
+                Speed=Run?378.f:142.f;
+                Input=FVector2D(1,0);
+                if(Jump) BeginJump();
+                if(Jump && Crossing.Target==INDEX_NONE) UE_LOG(LogTemp,Error,TEXT("TOUR FAILED crossing plan %d"),Case);
+                Yaw=15.f;
+                Pitch=-7.f;
+                Zoom=Arm=325.f;
+            }
+            // The review camera is side-on. Convert the lane direction back to input space.
+            Input=(!Jump && !FollowThrough && Frame<(Run?22:48))?
+                FVector2D(FRotator(0,90.f-Yaw,0).Vector()):FVector2D::ZeroVector;
+            if(Jump && Frame==28) Shot(Run?TEXT("cone"):TEXT("rail"));
+            if(!Jump && FollowThrough && KickTime<=(Run?8.1f:10.1f)/60.f)
+                Shot(Run?TEXT("drive"):TEXT("tap"));
+            if(!Jump && Frame==(Run?20:47) && (!FollowThrough || KickClip!=(Run?DriveR:TapL)))
+                UE_LOG(LogTemp,Error,TEXT("TOUR FAILED striking pose %d"),Case);
+            if(Jump && Frame==47)
+            {
+                UE_LOG(LogTemp,Display,TEXT("TOUR landing %d beyond=%.1f cm"),Case,Point.Y-Target.Y);
+                if(Point.Y-Target.Y<48. || Stations.Blocks(Point,34.,false))
+                    UE_LOG(LogTemp,Error,TEXT("TOUR FAILED crossing %d"),Case);
+            }
+            return;
+        }
+        if(FParse::Param(Args,TEXT("TourImpacts")))
+        {
+            // Fixed 60 Hz editor review only. All controls go through the same
+            // player controller as the live tour, including the retired F key.
+            if(N==12)
+            {
+                if(!Stations.AuditContacts(Floor)) UE_LOG(LogTemp,Error,TEXT("TOUR FAILED contact"));
+                Stations.Arrange(Manager,Floor,Centre,Place());
+                if(!Stations.Audit(Floor,Place().Key)) UE_LOG(LogTemp,Error,TEXT("TOUR FAILED restore"));
+            }
+            if(N==16 || N==133 || N==212) Key(EKeys::SpaceBar,true);
+            if(N==18 || N==135 || N==214) Key(EKeys::SpaceBar,false);
+            if(N==116) Key(EKeys::W,true);
+            if(N==195) Key(EKeys::LeftControl,true);
+            if(N==197) Key(EKeys::LeftControl,false);
+            if(N==245) Key(EKeys::W,false);
+            if(N==60 || N==159 || N==240)
+            {
+                const int Expected=N==60?3:N==159?4:5;
+                if(JumpClip!=Expected || JumpLift<18.f) UE_LOG(LogTemp,Error,TEXT("TOUR FAILED jump %d lift=%.1f"),JumpClip,JumpLift);
+                Shot(N==60?TEXT("jump"):N==159?TEXT("walk_jump"):TEXT("run_jump"));
+            }
+            if(N==283)
+            {
+                if(JumpClip!=INDEX_NONE || JumpLift!=0.f) UE_LOG(LogTemp,Error,TEXT("TOUR FAILED landing"));
+                Key(EKeys::M,true);
+            }
+            if(N==285) Key(EKeys::M,false);
+            if(N==290) Shot(TEXT("menu"));
+            if(N==296) { Menu=false; Key(EKeys::BackSpace,true); }
+            return;
         }
         if(N==26) Shot(TEXT("idle"));
         {
@@ -583,17 +937,27 @@ void FVenueTour::Review(AFootballMatchManager& Manager,float Dt)
     }
     if(Index<Last)
     {
-        if(!Place().Campus() && Available(Index+1))
-        {
-            PendingPair=Index+1;
-            Key(EKeys::F,true);
-            return;
-        }
         Choose(Index+1);
         return;
     }
     if(Menu) Menu=false;
-    Key(EKeys::Escape,true);
+    Key(EKeys::BackSpace,true);
     UE_LOG(LogTemp,Display,TEXT("TOUR returning home=%s day=%d"),*GI->HomeVenue,GI->CalendarDayOfSeason);
 }
 #endif
+
+void FVenueTour::VisitCity()
+{
+    if (!Ready || Place().Campus() || !HasCity()) return;
+    if (Outside && City) { Arrive(InnerGate,-90,TEXT("回到场内")); City=false; return; }
+    // Use a clear patch on the connected promenade, away from walls at the gate.
+    FVector P=ExteriorGate()+FVector(12.5,12.5,0);
+    if (Index==0) P+=FVector(175,325,0);
+    if (Index==6) P.Y-=50.;
+    if (!CityFloor.Height(P,P.Z,2))
+    {
+        Hint=TEXT("街区入口暂不可用"); NoticeTime=2.f; return;
+    }
+    Arrive(P,float((-P).Rotation().Yaw),TEXT("城市街区 · C 返回场内"));
+    Outside=City=true;
+}

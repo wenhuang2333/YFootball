@@ -52,7 +52,9 @@ FString FFootballBackendClient::ResolveMediaUrl(const FString& PathOrUrl) const
 
 void FFootballBackendClient::RequestJSON(const FString& Verb, const FString& Path, TSharedPtr<FJsonObject> Body, FYFHttpCallback OnDone, const FString& IdempotencyKey)
 {
-	FHttpModule& Http = FHttpModule::Get();
+	if (bBlockNetwork) return;
+    TWeakPtr<int32> Session=RequestScope;
+    FHttpModule& Http = FHttpModule::Get();
 	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Req = Http.CreateRequest();
 	Req->SetURL(ResolveMediaUrl(Path));
 	Req->SetVerb(Verb);
@@ -75,9 +77,10 @@ void FFootballBackendClient::RequestJSON(const FString& Verb, const FString& Pat
 		Req->SetContentAsString(OutStr);
 	}
 
-	Req->OnProcessRequestComplete().BindLambda([OnDone](FHttpRequestPtr, FHttpResponsePtr Resp, bool bConnected)
+	Req->OnProcessRequestComplete().BindLambda([OnDone,Session](FHttpRequestPtr, FHttpResponsePtr Resp, bool bConnected)
 	{
-		if (!bConnected || !Resp.IsValid())
+		if (!Session.IsValid()) return;
+        if (!bConnected || !Resp.IsValid())
 		{
 			OnDone.ExecuteIfBound(false, 0, nullptr);
 			return;
@@ -94,102 +97,4 @@ void FFootballBackendClient::RequestJSON(const FString& Verb, const FString& Pat
 	});
 
 	Req->ProcessRequest();
-}
-
-void FFootballBackendClient::RequestBytes(const FString& PathOrAbsUrl, FYFBytesCallback OnDone)
-{
-	FHttpModule& Http = FHttpModule::Get();
-	TSharedRef<IHttpRequest, ESPMode::ThreadSafe> Req = Http.CreateRequest();
-	Req->SetURL(ResolveMediaUrl(PathOrAbsUrl));
-	Req->SetVerb(TEXT("GET"));
-	Req->SetTimeout(10.0f);
-	Req->OnProcessRequestComplete().BindLambda([OnDone](FHttpRequestPtr, FHttpResponsePtr Resp, bool bConnected)
-	{
-		if (!bConnected || !Resp.IsValid() || Resp->GetResponseCode() < 200 || Resp->GetResponseCode() >= 300)
-		{
-			TArray<uint8> Empty;
-			OnDone.ExecuteIfBound(false, Empty);
-			return;
-		}
-		OnDone.ExecuteIfBound(true, Resp->GetContent());
-	});
-	Req->ProcessRequest();
-}
-
-FString FFootballBackendClient::GetCacheDir()
-{
-	const FString Dir = FPaths::Combine(FPaths::ProjectSavedDir(), TEXT("ClubSyncCache"));
-	IPlatformFile& PF = FPlatformFileManager::Get().GetPlatformFile();
-	if (!PF.DirectoryExists(*Dir))
-	{
-		PF.CreateDirectoryTree(*Dir);
-	}
-	return Dir;
-}
-
-bool FFootballBackendClient::LoadSessionMeta(FString& OutServerUrl, FString& OutToken, FString& OutUsername, FString& OutClubName) const
-{
-	const FString FilePath = FPaths::Combine(GetCacheDir(), TEXT("session.json"));
-	FString Text;
-	if (!FFileHelper::LoadFileToString(Text, *FilePath))
-	{
-		OutServerUrl = TEXT("http://127.0.0.1:12344");
-		return false;
-	}
-	TSharedPtr<FJsonObject> Obj;
-	TSharedRef<TJsonReader<>> Reader = TJsonReaderFactory<>::Create(Text);
-	if (!FJsonSerializer::Deserialize(Reader, Obj) || !Obj.IsValid())
-	{
-		OutServerUrl = TEXT("http://127.0.0.1:12344");
-		return false;
-	}
-	Obj->TryGetStringField(TEXT("server_url"), OutServerUrl);
-	if (OutServerUrl.IsEmpty()) OutServerUrl = TEXT("http://127.0.0.1:12344");
-	Obj->TryGetStringField(TEXT("token"), OutToken);
-	Obj->TryGetStringField(TEXT("username"), OutUsername);
-	Obj->TryGetStringField(TEXT("club_name"), OutClubName);
-	return !OutUsername.IsEmpty();
-}
-
-bool FFootballBackendClient::SaveSessionMeta() const
-{
-	TSharedRef<FJsonObject> Obj = MakeShared<FJsonObject>();
-	Obj->SetStringField(TEXT("server_url"), BaseUrl);
-	Obj->SetStringField(TEXT("token"), AuthToken);
-	Obj->SetStringField(TEXT("username"), LoggedInUser);
-	Obj->SetStringField(TEXT("club_name"), LoggedInClubName);
-
-	FString Text;
-	TSharedRef<TJsonWriter<>> Writer = TJsonWriterFactory<>::Create(&Text);
-	FJsonSerializer::Serialize(Obj, Writer);
-	return FFileHelper::SaveStringToFile(Text, *FPaths::Combine(GetCacheDir(), TEXT("session.json")));
-}
-
-void FFootballBackendClient::ClearSessionMeta()
-{
-	AuthToken.Reset();
-	LoggedInUser.Reset();
-	LoggedInClubName.Reset();
-	SaveSessionMeta();
-}
-
-bool FFootballBackendClient::SaveClubSnapshot(const FString& Username, const FString& JsonText) const
-{
-	if (Username.IsEmpty()) return false;
-	const FString SafeName = Username.Replace(TEXT("/"), TEXT("_")).Replace(TEXT("\\"), TEXT("_")).Replace(TEXT(".."), TEXT("_"));
-	return FFileHelper::SaveStringToFile(JsonText, *FPaths::Combine(GetCacheDir(), SafeName + TEXT(".json")));
-}
-
-bool FFootballBackendClient::LoadClubSnapshot(const FString& Username, FString& OutJsonText) const
-{
-	if (Username.IsEmpty()) return false;
-	const FString SafeName = Username.Replace(TEXT("/"), TEXT("_")).Replace(TEXT("\\"), TEXT("_")).Replace(TEXT(".."), TEXT("_"));
-	return FFileHelper::LoadFileToString(OutJsonText, *FPaths::Combine(GetCacheDir(), SafeName + TEXT(".json")));
-}
-
-bool FFootballBackendClient::HasClubSnapshot(const FString& Username) const
-{
-	if (Username.IsEmpty()) return false;
-	const FString SafeName = Username.Replace(TEXT("/"), TEXT("_")).Replace(TEXT("\\"), TEXT("_")).Replace(TEXT(".."), TEXT("_"));
-	return FPaths::FileExists(FPaths::Combine(GetCacheDir(), SafeName + TEXT(".json")));
 }

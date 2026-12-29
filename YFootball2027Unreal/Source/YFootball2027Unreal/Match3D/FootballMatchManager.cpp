@@ -30,6 +30,8 @@
 #include "Camera/CameraComponent.h"
 #include "Components/AudioComponent.h"
 #include "TimerManager.h"
+#include "Sound/SoundWaveProcedural.h"
+#include "Misc/FileHelper.h"
 #include "Components/StaticMeshComponent.h"
 #include "Engine/World.h"
 #include "Kismet/GameplayStatics.h"
@@ -234,7 +236,9 @@ void AFootballMatchManager::LogPolicyMatchSummary(const TCHAR* Reason)
 		static_cast<unsigned long long>(SimWorld.BallEventSerial()));
 }
 
-#if YF_STADIUM_SPEECH
+#if YF_STADIUM_SPEECH && PLATFORM_MAC
+namespace EnglishPA { void Stop(); void Speak(const FString&,const FString&,int,int); }
+#elif YF_STADIUM_SPEECH
 // Initialising the platform speech synthesiser can wait for the system
 // main thread. Prepare the empty channel with the team instead of on the
 // first visible frame of a substitution. No utterance is queued here.
@@ -257,7 +261,9 @@ void AFootballMatchManager::ClearMatchSignals()
     if (UWorld* World=GetWorld()) World->GetTimerManager().ClearTimer(WhistleTimer);
     if (WhistleSource.IsValid()) WhistleSource->Stop();
     WhistleSource.Reset();
-#if YF_STADIUM_SPEECH
+#if YF_STADIUM_SPEECH && PLATFORM_MAC
+    EnglishPA::Stop();
+#elif YF_STADIUM_SPEECH
     if (!AnnouncerChannel.IsNone() && IsValid(GEngine))
     {
         if (auto* Speech=GEngine->GetEngineSubsystem<UTextToSpeechEngineSubsystem>())
@@ -276,6 +282,7 @@ void AFootballMatchManager::ClearMatchSignals()
 
 void AFootballMatchManager::EndPlay(const EEndPlayReason::Type Reason)
 {
+    CoverStream(false);
 #if WITH_EDITOR
     RestorePacing60();
 #endif
@@ -362,6 +369,7 @@ YSim::FSimPlayerProfile AFootballMatchManager::CardToSimProfile(const FFootballP
     if(!Identity.IsNone())P.PortraitKey=TCHAR_TO_UTF8(*Identity.ToString());
 	P.Id = Card.Id;
 	P.Name = TCHAR_TO_UTF8(*Card.NameCN);
+    P.EnglishName=TCHAR_TO_UTF8(*(Card.NameEN.IsEmpty()?Card.NameCN:Card.NameEN));
 	P.Pos = TCHAR_TO_UTF8(*Card.Pos);
 	P.OVR = Card.OVR;
 	P.HeightM = FMath::Clamp(Card.HeightCm / 100.f, 1.60f, 2.08f);
@@ -1083,6 +1091,7 @@ void AFootballMatchManager::ExitTrainingDrill()
 
 void AFootballMatchManager::EnterHubMode()
 {
+    if(CurrentMode!=EAppViewMode::HubStadiumVista) FlightTo.Reset();
     if (CurrentMode==EAppViewMode::Live3DMatch) ReleaseFieldCast();
 	if (GachaStageActor && GachaStageActor->IsActive()) GachaStageActor->StopSequence();
 	CurrentMode = EAppViewMode::HubStadiumVista;
@@ -1162,7 +1171,7 @@ void AFootballMatchManager::PrepareMatchMetadata(int32 OpponentId)
 	HomeClubAbbr = YFClubAbbr::GetClubAbbr(HomeClub.NameEN, HomeClubName, HomeClub.TeamIdStr);
 	AwayClubAbbr = YFClubAbbr::GetClubAbbr(AwayClub.NameEN, AwayClubName, AwayClub.TeamIdStr);
 	if (HomeClubAbbr == AwayClubAbbr) AwayClubAbbr = AwayClubAbbr.Left(2) + TEXT("A");
-	HomeClubCrest = HomeClub.UECrest;
+	HomeClubCrest = GI->UserCrest();
 	if (HomeClubCrest.IsEmpty())
 	{
 		const FString Resolved = GI->ResolveClubCrestPathByName(HomeClubName);
@@ -1186,7 +1195,8 @@ void AFootballMatchManager::RefreshFinancePreviewCache()
 {
 	UYFootballGameInstance* GI = Cast<UYFootballGameInstance>(GetGameInstance());
 	if (!GI) return;
-	CachedTicketRevEur = GI->EstimateMatchTicketRevenue();
+	int32 Opp=ActiveOpponentId;
+    CachedTicketRevEur = GI->ResolveMatchVenue(Opp,GI->MatchRequestTicks)==GI->HomeVenue ? GI->EstimateMatchTicketRevenue() : 0;
 	CachedSpiritBonusMul = YFTeamSpirit::GetMatchBonusMultiplier(GI->ClubSpiritState);
 }
 
@@ -1204,10 +1214,12 @@ void AFootballMatchManager::StartLiveMatch(bool bHumanControlsHome, bool ExtraTi
 	UWorld* World = GetWorld();
 	UYFootballGameInstance* GI = Cast<UYFootballGameInstance>(GetGameInstance());
 	if (!World || !GI) return;
+    if (GI->bClubSelected && GI->PendingEventId.IsEmpty() && !GI->IsMatchDayToday()) return;
     ResetFieldSession();
     EnsureSceneActorsSpawned();
 
 	FixtureVenue = SelectGround(true);
+    StartFlight(GI->HomeVenue,FixtureVenue);
 	GI->EnsureSquadIntegrity();
 	PrepareMatchMetadata(GI->ActiveOpponentClubId);
 	const FFootballClubInfo HomeClub = GI->GetClubById(GI->UserClubNumericId > 0 ? GI->UserClubNumericId : 1);
@@ -1300,14 +1312,16 @@ void AFootballMatchManager::StartLiveMatch(bool bHumanControlsHome, bool ExtraTi
         bAutoHT = true;
     }
 #endif
+    HalfDeadline=0.;
     SimWorld.bAutoResumeHalfTime = bAutoHT;
     Cfg.bOfferShootoutOrder = Cfg.ShootoutIfDraw;
     WalkOn=0;
     if (auto* Sky=Cast<AMatchdayAtmosphere>(UGameplayStatics::GetActorOfClass(this,AMatchdayAtmosphere::StaticClass())))
     {
-        WalkOn=4.f;
+        WalkOn=8.f;
+        bOpeningPending=true;
         SurfaceSky=Sky; Sky->SyncCalendar();
-        Sky->Opening(FMath::Clamp(.91f+.009f*GI->StadiumLevel-.006f*(GI->TicketPriceEur-24),.25f,1.f));
+
     }
     ConfigureSimPolicy(Cfg);
     ContactStage={};
@@ -1467,25 +1481,9 @@ void AFootballMatchManager::StartLiveMatch(bool bHumanControlsHome, bool ExtraTi
     FieldEventId = MoveTemp(GI->PendingEventId);
     FieldStageId = MoveTemp(GI->PendingStageId);
     AnnouncerDeadline = 0.;
-#if YF_STADIUM_SPEECH
+#if YF_STADIUM_SPEECH && !PLATFORM_MAC
     if (auto* Speech=ReadyMatchPA(*this,AnnouncerChannel))
-    {
-#if PLATFORM_MAC
-        // Opening the channel does not open the voice. Resolve the system
-        // voice while loading the teams, before any match clock runs.
-        const double StartVoice=FPlatformTime::Seconds();
-        Speech->SetVolumeOnChannel(AnnouncerChannel,0.f);
-        Speech->MuteChannel(AnnouncerChannel);
-        if (Speech->IsChannelMuted(AnnouncerChannel) && Speech->GetVolumeOnChannel(AnnouncerChannel)==0.f)
-            Speech->SpeakOnChannel(AnnouncerChannel,TEXT("一"));
-        Speech->UnmuteChannel(AnnouncerChannel);
-        Speech->SetVolumeOnChannel(AnnouncerChannel,.45f);
-        if (FParse::Param(FCommandLine::Get(),TEXT("StadiumSeason")))
-            UE_LOG(LogTemp,Display,TEXT("Voice60 primeMs=%.3f"),(FPlatformTime::Seconds()-StartVoice)*1000.);
-#else
-        Speech->SetVolumeOnChannel(AnnouncerChannel,.45f);
-#endif
-    }
+        Speech->SetVolumeOnChannel(AnnouncerChannel,.82f);
 #endif
     bTrainingSandbox = false;
     RegisterShirts(*GI,HomeCards,AwayCards,VisitorBench);
@@ -1533,7 +1531,7 @@ void AFootballMatchManager::StartTrainingAttackMatch(
 	AwayClubName = OppName.IsEmpty() ? TEXT("训练假想敌") : OppName;
 	HomeClubAbbr = YFClubAbbr::GetClubAbbr(HomeClub.NameEN, HomeClubName, HomeClub.TeamIdStr);
 	AwayClubAbbr = TEXT("TRN");
-	HomeClubCrest = HomeClub.UECrest;
+	HomeClubCrest = GI->UserCrest();
 	AwayClubCrest.Reset();
 	HomeKitColor = HomeClub.PrimaryColor;
 	AwayKitColor = YFClubAbbr::PickContrastingAwayColor(HomeClub.PrimaryColor, OppKitColor, FLinearColor::White);
@@ -1635,9 +1633,20 @@ void AFootballMatchManager::StartTrainingAttackMatch(
 	SmoothCamLook = FVector::ZeroVector;
 }
 
+void AFootballMatchManager::ForfeitMatch()
+{
+    if (CurrentMode!=EAppViewMode::Live3DMatch) return;
+    if (bTrainingSandbox) {EndMatchAndReturnToHub(false); return;}
+    if (bMatchSettlementCommitted) return;
+    SimWorld.Forfeit();
+    EndMatchAndReturnToHub(true);
+}
+
 void AFootballMatchManager::EndMatchAndReturnToHub(bool bCommitResult)
 {
-	LogPolicyMatchSummary(TEXT("end_match"));
+	const bool Returning=!bTrainingSandbox && CurrentMode==EAppViewMode::Live3DMatch && FlightTo.IsEmpty();
+    const FString Origin=FixtureVenue;
+    LogPolicyMatchSummary(TEXT("end_match"));
 	if (bTrainingSandbox)
 	{
 		// HARD SANDBOX ISOLATION: training matches NEVER commit any state or stats!
@@ -1651,6 +1660,7 @@ void AFootballMatchManager::EndMatchAndReturnToHub(bool bCommitResult)
 		{
 			FMatchSettlementReport Rep;
 			Rep.MatchId = FieldMatchId;
+            Rep.bForfeit=SimWorld.Forfeited;
             Rep.bEventMatch = !FieldEventId.IsEmpty();
             if (SimWorld.Shootout.Started)
             {
@@ -1665,7 +1675,7 @@ void AFootballMatchManager::EndMatchAndReturnToHub(bool bCommitResult)
 			Rep.AwayShots = SimWorld.AwayShots;
 			Rep.HomePossessionPct = SimWorld.GetHomePossessionPct();
 			Rep.bWasQuickSim = false;
-			for (const std::string& Ev : SimWorld.EventLog)
+			if (!Rep.bForfeit) for (const std::string& Ev : SimWorld.EventLog)
 			{
 				Rep.GoalScorerLog.Add(UTF8_TO_TCHAR(Ev.c_str()));
 			}
@@ -1701,6 +1711,9 @@ void AFootballMatchManager::EndMatchAndReturnToHub(bool bCommitResult)
         }
 	}
 	EnterHubMode();
+    if (Returning)
+        if(const auto* Instance=Cast<UYFootballGameInstance>(GetGameInstance()))
+            StartFlight(Origin,Instance->HomeVenue);
 }
 
 void AFootballMatchManager::TogglePause()
@@ -1953,7 +1966,9 @@ void AFootballMatchManager::ResumeSecondHalfWithFade()
 	if (CurrentMode != EAppViewMode::Live3DMatch || SimWorld.Phase != YSim::EMatchPhase::HalfTime) return;
     if (WaitingForPeriodPanel()) return;
     bMatchPaused = false;
-    if (SimWorld.ShootoutDue()) SimWorld.IntervalTicks=0;
+    DiscardMatchInput();
+    HalfDeadline=0.;
+    SimWorld.IntervalTicks=0;
     SimWorld.ResumeSecondHalf();
     if (!SimWorld.CompletedSubEvents.empty() || SimWorld.Ref.NeedsKeeperChange()) ApplyPendingSubsAndSyncActors();
     MatchUIRevision++;
@@ -2058,6 +2073,8 @@ void AFootballMatchManager::ApplyPendingSubsAndSyncActors()
 		D.OutNumber=OutNumber; D.InNumber=InNumber;
         D.OutName = FString(Ev.Team ? TEXT("客队 ") : TEXT("主队 ")) + UTF8_TO_TCHAR(Ev.OutName.c_str());
 		D.InName = UTF8_TO_TCHAR(Ev.InName.c_str());
+        D.OutVoice=UTF8_TO_TCHAR(Ev.OutEnglish.c_str());
+        D.InVoice=UTF8_TO_TCHAR(Ev.InEnglish.c_str());
 		D.Minute = Ev.Minute;
         D.AddedSeconds = Ev.AddedSeconds;
 		D.TotalSec = 3.0f;
@@ -2080,16 +2097,23 @@ void AFootballMatchManager::StepSubTransitionAndBanners(float DeltaTime)
         {
 #if YF_STADIUM_SPEECH
             YF_MATCH_TIME(YFAnnounce);
+            const FString Off=Change.OutVoice.IsEmpty()?Change.OutName:Change.OutVoice;
+            const FString On=Change.InVoice.IsEmpty()?Change.InName:Change.InVoice;
+#if PLATFORM_MAC
+            if (GetWorld() && GetWorld()->AllowAudioPlayback() && !FParse::Param(FCommandLine::Get(),TEXT("nosound")))
+                EnglishPA::Speak(Off,On,Change.OutNumber,Change.InNumber);
+#else
             if (auto* Speech=ReadyMatchPA(*this,AnnouncerChannel))
             {
                 const FName PA=AnnouncerChannel;
                 // Don't interrupt the names in a multiple substitution.
                 const double Now=FPlatformTime::Seconds();
                 if (Speech->IsSpeakingOnChannel(PA) && Now<AnnouncerDeadline) return;
-                AnnouncerDeadline=Now+7.;
-                Speech->SetVolumeOnChannel(PA,.45f);
+                AnnouncerDeadline=Now+14.;
+                Speech->SetVolumeOnChannel(PA,.87f);
+                Speech->SetRateOnChannel(PA,.53f);
                 const double BeginSpeak=FPlatformTime::Seconds();
-                Speech->SpeakOnChannel(PA,FString::Printf(TEXT("换人，%s 下场，%s 上场。"),*Change.OutName,*Change.InName));
+                Speech->SpeakOnChannel(PA,FString::Printf(TEXT("Substitution! Leaving the pitch, number %d, %s. Make some noise for number %d... %s!"),Change.OutNumber,*Off,Change.InNumber,*On));
                 if (FParse::Param(FCommandLine::Get(),TEXT("StadiumSeason")))
                     UE_LOG(LogTemp,Display,TEXT("Voice60 submissionMs=%.3f"),(FPlatformTime::Seconds()-BeginSpeak)*1000.);
 #if WITH_EDITOR
@@ -2097,6 +2121,7 @@ void AFootballMatchManager::StepSubTransitionAndBanners(float DeltaTime)
                     int(Speech->IsChannelActive(PA)),int(Speech->IsSpeakingOnChannel(PA)));
 #endif
             }
+#endif
 #endif
             Change.Announced=true;
             ++MatchUIRevision;
@@ -2150,6 +2175,37 @@ void AFootballMatchManager::Tick(float DeltaTime)
         Tour.Reset();
     }
     const bool Ready=UpdateVenue();
+    UpdateActivity(Ready);
+    CoverStream(!Ready && ((Tour && Tour->Film) || !FlightTo.IsEmpty()));
+    if (!FlightTo.IsEmpty() && !AdvanceFlight(Ready,DeltaTime) && !Tour) return;
+    if(CurrentMode!=EAppViewMode::Live3DMatch || bTrainingSandbox)
+    {
+        bOpeningPending=false;
+        if (OpeningMusic.IsValid()) OpeningMusic->Stop();
+        OpeningMusic.Reset();
+    }
+    else if(Ready && bOpeningPending && WalkOn>0 && SurfaceSky.IsValid())
+    {
+        bOpeningPending=false;
+        const auto* GI=CastChecked<UYFootballGameInstance>(GetGameInstance());
+        SurfaceSky->Opening((FixtureVenue==GI->HomeVenue?GI->HomeOccupancy():.95f));
+        TArray<uint8> Audio;
+        if(FFileHelper::LoadFileToArray(Audio,*(FPaths::ProjectContentDir()/TEXT("Audio/Kickoff/Prepare.pcm"))) && Audio.Num()>0)
+        {
+            auto* Wave=NewObject<USoundWaveProcedural>();
+            Wave->NumChannels=2;
+            Wave->SetSampleRate(48000);
+            Wave->Duration=float(Audio.Num())/192000.f;
+            Wave->bLooping=false;
+            Wave->QueueAudio(Audio.GetData(),Audio.Num());
+            OpeningMusic=UGameplayStatics::SpawnSound2D(this,Wave,.48f);
+        }
+    }
+    if (OpeningMusic.IsValid())
+    {
+        if (WalkOn<=0) {OpeningMusic->Stop();OpeningMusic.Reset();}
+        else if ((OpeningMusic->GetPlayState()==EAudioComponentPlayState::Paused)!=bMatchPaused) OpeningMusic->SetPaused(bMatchPaused);
+    }
     if (Tour)
     {
         auto Visit=Tour;
@@ -2184,6 +2240,15 @@ void AFootballMatchManager::Tick(float DeltaTime)
 		return;
 	}
 
+    // Start only when the break panel is usable. Real time is independent
+    // of match compression, dropped frames and the substitution view.
+    if (CurrentMode==EAppViewMode::Live3DMatch && !SimWorld.bAutoResumeHalfTime &&
+        SimWorld.Phase==YSim::EMatchPhase::HalfTime && SimWorld.Half==1 && !WaitingForPeriodPanel())
+    {
+        SimWorld.IntervalTicks=YSim::BreakTicks(HalfDeadline,FPlatformTime::Seconds());
+        if (!SimWorld.IntervalTicks) ResumeSecondHalfWithFade();
+    }
+    else HalfDeadline=0.;
     const bool PlayingReview=CurrentMode==EAppViewMode::Live3DMatch && PresentBroadcast(DeltaTime);
     if (CurrentMode==EAppViewMode::Live3DMatch && CastReleased)
     {
@@ -2357,7 +2422,7 @@ void AFootballMatchManager::SyncFieldActors(float DeltaTime)
             PlayerActors[i]->SetActorHiddenInGame(Removed);
             if (!Removed)
             {
-                const bool bHumanCtrl = SimWorld.Config.bHumanControlsHome && (i == SimWorld.HumanControlledIdx);
+                const bool bHumanCtrl = SimWorld.ControlsPlayer() && (i == SimWorld.HumanControlledIdx);
                 const bool bHasBall = (i == SimWorld.Ball.OwnerIdx);
                 PlayerActors[i]->ObserveMatch(SimWorld,i,DeltaTime,PreviousDisplay,
                     PeriodPresentation.Active()?nullptr:&ContactStage.Actors[i]);
@@ -2475,12 +2540,34 @@ void AFootballMatchManager::UpdateCamera(float DeltaTime)
         HorizontalFov=View.Fov;
     }
 
-	// Walk down from the high corner, keeping both launch lanes in the wide view.
+	// Cut from the outside orbit to the net without ever flying through the roof.
     if (CurrentMode==EAppViewMode::Live3DMatch && WalkOn>0)
     {
-        const float Blend=FMath::SmoothStep(0.f,3.8f,WalkOn);
-        DesiredLoc=FMath::Lerp(DesiredLoc,FVector(-4560,2910,2730),Blend);
-        DesiredLook=FMath::Lerp(DesiredLook,FVector(1000,-620,540),Blend);
+        if (WalkOn>4.6f)
+        {
+            const double T=(8.-WalkOn)/3.4;
+            const double Angle=.52+.51*T;
+            const double Radius=28200.-6400.*T;
+            DesiredLoc=FVector(Radius*FMath::Cos(Angle),Radius*FMath::Sin(Angle),22300.-4800.*T);
+            DesiredLook=FVector(0,0,2400);
+            HorizontalFov=68.f;
+            Cut=true;
+        }
+        else if (WalkOn>2.2f)
+        {
+            const double T=(4.6-WalkOn)/2.4;
+            DesiredLoc=FVector(4380.+310.*T,-710.+215.*T,106.+105.*T);
+            DesiredLook=FVector(5250.,-85.,127.);
+            HorizontalFov=61.f;
+            Cut=true;
+        }
+        else
+        {
+            const float Blend=FMath::SmoothStep(0.f,2.1f,WalkOn);
+            DesiredLoc=FMath::Lerp(DesiredLoc,FVector(-4560,2910,2730),Blend);
+            DesiredLook=FMath::Lerp(DesiredLook,FVector(1000,-620,540),Blend);
+            Cut=WalkOn>2.f;
+        }
     }
     const bool NearBall=CameraMode==4 && !PenaltyCamera && CurrentMode==EAppViewMode::Live3DMatch;
     if (auto* Lens=MainCameraActor->GetCameraComponent())

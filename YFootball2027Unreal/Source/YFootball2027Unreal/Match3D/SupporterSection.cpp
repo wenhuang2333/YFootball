@@ -1,4 +1,6 @@
 #include "Match3D/SupporterSection.h"
+#include "Match3D/FootballMatchManager.h"
+#include "EngineUtils.h"
 #include "Components/InstancedStaticMeshComponent.h"
 
 ASupporterSection::ASupporterSection()
@@ -17,6 +19,7 @@ ASupporterSection::ASupporterSection()
 void ASupporterSection::BeginPlay()
 {
     Super::BeginPlay();
+    SectionBounds=Spectators->Bounds.GetBox();
     Spectators->SetWorldPositionOffsetDisableDistance(15800);
     for (int32 I=0; I<Spectators->GetInstanceCount(); ++I)
     {
@@ -26,9 +29,23 @@ void ASupporterSection::BeginPlay()
     // A fixed permutation makes the same ticket holders return as demand rises.
     FRandomStream R(GetTypeHash(GetName()));
     for (int32 I=Seats.Num()-1; I>0; --I) Seats.Swap(I,R.RandRange(0,I));
+    if(TActorIterator<AFootballMatchManager> It(GetWorld());It) SetInView(false);
 }
 
 void ASupporterSection::SetAttendance(float Ratio)
+{
+    Requested=Ratio;
+    if (InView) Populate(Ratio);
+}
+
+void ASupporterSection::SetInView(bool Visible)
+{
+    if (Visible==InView) return;
+    InView=Visible;
+    Populate(InView?Requested:0.f);
+}
+
+void ASupporterSection::Populate(float Ratio)
 {
     const int32 N=FMath::RoundToInt(Seats.Num()*FMath::Clamp(Ratio,0.f,1.f));
     if (Seats.IsEmpty() || N==Spectators->GetInstanceCount()) return;

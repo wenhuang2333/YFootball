@@ -110,7 +110,7 @@ void ABernabeuClimate::MoveCrowd(float Dt)
     const FVector Eye=PC->PlayerCameraManager->GetCameraLocation();
     // The low, enclosed match camera cannot see the approach roads. Clocks
     // advance continuously. Re-entering the street needs one batch per style.
-    const bool Outside=bCampus || Eye.Z>5200 || FMath::Abs(Eye.X)>9200 || FMath::Abs(Eye.Y)>8200;
+    const bool Outside=(bCampus || Eye.Z>5200 || FMath::Abs(Eye.X)>9200 || FMath::Abs(Eye.Y)>8200);
     if(!Outside)
     {
         if(bStreetDrawn) for(auto& Batch:Crowd) Batch.Mesh->SetVisibility(false);

@@ -10,6 +10,7 @@
 #include "Engine/Texture2D.h"
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/SOverlay.h"
+#include "Widgets/Layout/SScrollBox.h"
 
 TSharedRef<SWidget> YFBuildMarketView(const FYFViewCtx& Ctx)
 {
@@ -17,11 +18,30 @@ TSharedRef<SWidget> YFBuildMarketView(const FYFViewCtx& Ctx)
 	FYFUIState* St = Ctx.State;
 	if (!GI || !St) return SNullWidget::NullWidget;
 
-	const FSlateBrush* CoverBrush = Ctx.GetBannerBrush(TEXT("market_cover_surging_elites.jpg"));
-	if (!CoverBrush) CoverBrush = Ctx.GetBannerBrush(TEXT("market_cover_guojiang.jpg"));
-	if (!CoverBrush) CoverBrush = Ctx.GetBannerBrush(TEXT("banner_market.jpg"));
+	const auto* Pool=GI->IsOnline()?GI->ServerPools.FindByPredicate([St](const auto& P){return St->PoolKey==P.Id;}):nullptr;
+    const FString Key=Pool?Pool->Id:FString(TEXT("normal"));
+    const bool Free=!Pool && GI->HasFreeTen();
+    const int64 Single=Pool?Pool->Price:10000;
+    const int64 Ten=Pool?(Pool->TenPrice>0?Pool->TenPrice:10*Single):(Free?0:90000);
+    auto Tabs=SNew(SScrollBox).Orientation(Orient_Horizontal);
+    auto Tab=[&](FString Id,FString Label){
+        Tabs->AddSlot().Padding(4,2)[SNew(SYFNeoButton).Label(Label).MinHeight(34).FontSize(12)
+            .Variant(Key==Id?EYFButtonVariant::Lime:EYFButtonVariant::Navy)
+            .OnClicked(FOnClicked::CreateLambda([Ctx,Id]{Ctx.State->PoolKey=Id;Ctx.Refresh();return FReply::Handled();}))];
+    };
+    Tab(TEXT("normal"),Free?TEXT("普通球员 · 首胜十连可用"):TEXT("普通球员"));
+    if (GI->IsOnline()) for(const auto& P:GI->ServerPools) Tab(P.Id,P.Name+TEXT(" · ")+P.State);
+    auto Targets=SNew(SScrollBox).Orientation(Orient_Horizontal);
+    if (Pool) for(const auto& T:Pool->Targets)
+    {
+        Targets->AddSlot().Padding(6,2)[SNew(SHorizontalBox)
+            +SHorizontalBox::Slot().AutoWidth()[SNew(SBox).WidthOverride(54).HeightOverride(72)[SNew(SImage).Image(Ctx.GetCardBrush(T.CardFile))]]
+            +SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(8,0)
+            [SNew(STextBlock).Text(FText::FromString(FString::Printf(TEXT("%s · %s\n%s   OVR %d   %.3f%%"),*T.Name,*T.Series,*T.Pos,T.OVR,T.ProbUnits/100000.))).Font(FYFStyle::Font(11,true)).ColorAndOpacity(FLinearColor::White)]];
+    }
+    const FSlateBrush* CoverBrush = Ctx.GetBannerBrush(TEXT("banner_market.jpg"));
 
-	// Read real texture dimensions so ScaleToFit preserves exact native aspect ratio (GetBannerBrush defaults to 1280x720)
+    // Read real texture dimensions so ScaleToFit preserves exact native aspect ratio (GetBannerBrush defaults to 1280x720)
 	FVector2D CoverNativeSize(1024.f, 426.f);
 	if (CoverBrush)
 	{
@@ -34,18 +54,18 @@ TSharedRef<SWidget> YFBuildMarketView(const FYFViewCtx& Ctx)
 		}
 	}
 
-	const bool bCanAfford1  = (GI->BalanceEur >= 10000);
-	const bool bCanAfford10 = (GI->BalanceEur >= 90000);
+	const bool bCanAfford1  = (GI->BalanceEur >= Single);
+	const bool bCanAfford10 = Free || GI->BalanceEur >= Ten;
 
-	auto MakePullHandler = [Ctx](int32 Count) -> FOnClicked
+	auto MakePullHandler = [Ctx,Single,Ten,Key](int32 Count) -> FOnClicked
 	{
-		return FOnClicked::CreateLambda([Ctx, Count]()
+		return FOnClicked::CreateLambda([Ctx, Count,Single,Ten,Key]()
 		{
 			if (!Ctx.GI || !Ctx.State) return FReply::Handled();
 			if (Ctx.State->bGachaPullPending || Ctx.State->bGachaAnimating) return FReply::Handled();
 
-			const int64 Cost = (Count == 10) ? 90000 : 10000;
-			if (Ctx.GI->BalanceEur < Cost)
+			const int64 Cost = (Count == 10) ? Ten : Single;
+			if (Cost>0 && Ctx.GI->BalanceEur < Cost)
 			{
 				Ctx.Toast(TEXT("余额不足"), true);
 				return FReply::Handled();
@@ -54,7 +74,7 @@ TSharedRef<SWidget> YFBuildMarketView(const FYFViewCtx& Ctx)
 			if (Ctx.GI->IsOnline())
 			{
 				Ctx.State->bGachaPullPending = true;
-				Ctx.GI->PullGachaAsync(TEXT("normal"), Count, Ctx.GI->GachaTargetZone);
+				Ctx.GI->PullGachaAsync(Key, Count, Ctx.GI->GachaTargetZone);
 			}
 			else
 			{
@@ -119,7 +139,7 @@ TSharedRef<SWidget> YFBuildMarketView(const FYFViewCtx& Ctx)
 				SNew(SBox).WidthOverride(290.f).HeightOverride(84.f)
 				[
 					SNew(SYFNeoButton)
-					.Label(TEXT("单抽   € 10,000"))
+					.Enabled(!Pool || (!Pool->bPaused && Pool->State==TEXT("开放中"))).Label(TEXT("单抽   ")+FYFStyle::FormatEur(Single))
 					.Variant(bCanAfford1 ? EYFButtonVariant::Navy : EYFButtonVariant::DarkGhost)
 					.MinHeight(84.f)
 					.FontSize(22)
@@ -132,7 +152,7 @@ TSharedRef<SWidget> YFBuildMarketView(const FYFViewCtx& Ctx)
 				SNew(SBox).WidthOverride(320.f).HeightOverride(84.f)
 				[
 					SNew(SYFNeoButton)
-					.Label(TEXT("十抽   € 90,000"))
+					.Enabled(!Pool || (!Pool->bPaused && Pool->State==TEXT("开放中"))).Label(Free?FString(TEXT("首胜 · 免费十连")):TEXT("十抽   ")+FYFStyle::FormatEur(Ten))
 					.Variant(bCanAfford10 ? EYFButtonVariant::Lime : EYFButtonVariant::DarkGhost)
 					.MinHeight(84.f)
 					.FontSize(22)
@@ -148,7 +168,11 @@ TSharedRef<SWidget> YFBuildMarketView(const FYFViewCtx& Ctx)
 		.Padding(FMargin(18.f, 16.f, 18.f, 12.f))
 		[
 			SNew(SVerticalBox)
-			+ SVerticalBox::Slot().FillHeight(0.80f).Padding(FMargin(0.f, 0.f, 0.f, 10.f))
+			+ SVerticalBox::Slot().AutoHeight().Padding(0,0,0,6)[SNew(SBox).HeightOverride(48)[Tabs]]
+            + SVerticalBox::Slot().AutoHeight()[SNew(STextBlock).AutoWrapText(true).Font(FYFStyle::Font(11)).ColorAndOpacity(FLinearColor::White)
+                .Text(FText::FromString(Pool?Pool->Intro+TEXT("  ")+Pool->Rules:GI->FirstWinTen.IsEmpty()?FString(TEXT("首次赢得比赛可获一次普通球员免费十连")):FString()))]
+            + SVerticalBox::Slot().AutoHeight()[SNew(SBox).HeightOverride(Pool?88:0)[Targets]]
+            + SVerticalBox::Slot().FillHeight(0.80f).Padding(FMargin(0.f, 0.f, 0.f, 10.f))
 			[
 				CoverSection
 			]

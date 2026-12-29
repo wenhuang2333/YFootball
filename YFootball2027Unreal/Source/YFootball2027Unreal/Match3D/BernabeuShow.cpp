@@ -1,4 +1,5 @@
 #include "Match3D/BernabeuShow.h"
+#include "Match3D/VenueTour.h"
 #include "Match3D/BernabeuCanopy.h"
 #include "Match3D/FootballMatchManager.h"
 #include "Match3D/MatchdayAtmosphere.h"
@@ -357,10 +358,12 @@ void ABernabeuShow::Tick(float Dt)
     if(!Match.IsValid()) return;
     const bool Live=Match->GetViewMode()==EAppViewMode::Live3DMatch;
     const auto& W=Match->GetSimWorld();
-    const bool Changed=Live!=bLive;
+    const bool Film=Match->GetTour() && Match->GetTour()->Film;
+    const bool Showing=Live || Film;
+    const bool Changed=Showing!=bLive;
     if(Changed)
     {
-        bLive=Live;
+        bLive=Showing;
         // Finish the post-stream GC at the walk-on boundary. Do not change
         // the engine GC interval or delay any normal in-play collections.
         if(Live && bColdStart && GEngine && W.MatchMinutes<=0)
@@ -377,22 +380,21 @@ void ABernabeuShow::Tick(float Dt)
         float Demand=.92f;
         if(const auto* GI=Cast<UYFootballGameInstance>(GetGameInstance()))
         {
-            Demand=FMath::Clamp(.91f+.009f*GI->StadiumLevel-.006f*(GI->TicketPriceEur-24),.25f,1.f);
+            Demand=GI->HomeOccupancy();
             for(const auto& Fix:GI->LeagueFixtures)
                 if(!Fix.bPlayed && Fix.Round==GI->CurrentRoundIndex+1 && Fix.AwayClubId==GI->UserClubNumericId)
                     bSwap=true;
-            for(const auto& Cup:GI->UserCupFixtures)
-                if(Cup.DayOfSeason==GI->CalendarDayOfSeason){ bSwap=!Cup.bIsHome;break; }
+            if (const auto* Cup=GI->TodayCup()) bSwap=!Cup->bIsHome;
         }
         int32 Count=0;
         for(auto& Weak:Blocks)
         {
             if(auto* Block=Weak.Get())
             {
-                if(Live) Block->SetAttendance(bSwap?.95f:Demand);
+                if(Showing) Block->SetAttendance(Film?.92f:bSwap?.95f:Demand);
                 // UpdateFrontLODs owns front visibility. A show/hide pair in
                 // this frame would issue two proxy rebuilds for each section.
-                if(!FrontLODs.Contains(Block->Spectators.Get())) Block->Spectators->SetVisibility(Live);
+                if(!FrontLODs.Contains(Block->Spectators.Get())) Block->Spectators->SetVisibility(Showing);
                 Count+=Block->Spectators->GetInstanceCount();
             }
         }
@@ -404,7 +406,7 @@ void ABernabeuShow::Tick(float Dt)
         if(Live && !Match->IsTrainingSandbox()) OnCeremonyStart();
         else StopCelebration();
     }
-    if(Changed || Live) UpdateFrontLODs(Changed);
+    if(Changed || Showing) UpdateFrontLODs(Changed);
     if(Atmosphere.IsValid() && Weather!=int32(Atmosphere->Weather))
     {
         Weather=int32(Atmosphere->Weather);

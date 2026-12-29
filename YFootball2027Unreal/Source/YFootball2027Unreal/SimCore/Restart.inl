@@ -517,19 +517,28 @@ void FSimMatchWorld::ReleaseThrow(FSimPlayer& P)
         const float Score=Dist-(A.Index==Choice.Receiver?25.f:0.f);
         if (Score<Best) { Target=A.Index; Best=Score; }
     }
+    const bool Manual=QueuedOwner==P.Index;
+    const Vec3 Aim=FacingAim(P,QueuedKick,.62f);
+    const float Power=QueuedKick.ChargeRatio;
+    if (Manual)
+    {
+        Target=HandTarget(P,Aim,Power,true);
+        QueuedOwner=-1;
+    }
     if (auto* Tr = DecisionTraces.MutableAt(DecisionTraces.HeadSerial); Tr && Tr->Serial == AI.DecisionSerial)
         Tr->ActualReceiver = Target;
     const float S=SetPieceSpot.Y<0?-1.f:1.f;
     Vec3 To = Target >= 0 ? Players[Target].Pos : Vec3(SetPieceSpot.X,SetPieceSpot.Y-S*7.f,0);
+    if (Manual && Target<0) To=SetPieceSpot+Aim*(4.f+17.f*Power);
     Ball.Pos=HistoricalReplay()?Vec3(SetPieceSpot.X,S*(PitchHalfY-.2f),P.Profile.HeightM+.20f):
         RestartPose::AtTouchline(RestartPose::Frame(P)).Release.Ball;
-    const bool Planned = !HistoricalReplay() && Target >= 0 && Choice.Receiver == Target;
+    const bool Planned = !Manual && !HistoricalReplay() && Target >= 0 && Choice.Receiver == Target;
     if (Planned) To = Choice.Target;
     const float Height = Planned ? To.Z : HistoricalReplay() ? .55f : .23f;
     To.Z = 0;
     const float Range = (To - Ball.Pos).Len2D();
     const float Time = HistoricalReplay() ? .62f + .042f * Range :
-        SetPlay::ThrowTime(Range, Height, P.Profile.Strength);
+        SetPlay::ThrowTime(Range, Height, P.Profile.Strength)*(Manual?1.24f-.41f*Power:1.f);
     Ball.Spin={1.3f*S,0,0};
     Vec3 Delivery = To + Vec3(0,0,Height) - Ball.Pos;
     if (!HistoricalReplay())
@@ -539,11 +548,12 @@ void FSimMatchWorld::ReleaseThrow(FSimPlayer& P)
         Delivery += Vec3(-Axis.Y,Axis.X,0) * (Error * RandRange(-1.f,1.f));
         Delivery.Z += Error * RandRange(-.30f,.30f);
     }
-    Ball.Vel = PlanFlight(Delivery, Ball.Spin, Time, 19.f);
+    Ball.Vel = PlanFlight(Delivery, Ball.Spin, Time, Manual?10.f+7.5f*Power+.04f*P.Profile.Strength:19.f);
     Ball.LastTouchPlayerIdx=P.Index; Ball.LastTouchTeam=P.Team; Ball.OwnerIdx=-1;
     P.ContactBall=Ball.Pos; ++P.StrikeSerial; P.AnimTimer=.31f; P.TouchCooldown=.42f;
     P.AnimState=EActionAnim::KickPass;
     auto& Plan=AI.Team[P.Team];
+    Plan.Directed=Manual;
     Plan.Passer=P.Index; Plan.Receiver=Target; Plan.Destination=To; Plan.Flight=Time; Plan.PassAge=0;
     if (RestartPose::Entered(Ball.Pos)) OnPassReleased(P,Ball.Vel,false,ESetPieceType::ThrowIn);
     else Ref.Throwing=P.Index;

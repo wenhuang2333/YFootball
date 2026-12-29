@@ -67,7 +67,6 @@ public:
 	const FSlateBrush* GetSquadBrush(const FString& SquadFile);
 	const FSlateBrush* GetHubBrush(const FString& HubFile);
 	const FSlateBrush* GetCrestBrush(const FString& RelCrestPath);
-	const FSlateBrush* GetRemoteBrush(const FString& UrlOrPath);
 
 private:
 	TWeakObjectPtr<UYFootballGameInstance> GIPtr;
@@ -79,7 +78,6 @@ private:
 	TMap<FString, TSharedPtr<FSlateBrush>> DynamicSquadBrushes;
 	TMap<FString, TSharedPtr<FSlateBrush>> DynamicHubBrushes;
 	TMap<FString, TSharedPtr<FSlateBrush>> DynamicCrestBrushes;
-	TMap<FString, TSharedPtr<FSlateBrush>> DynamicRemoteBrushes;
 	TSharedPtr<SBox> ContentHost;
 	TSharedPtr<SWidget> HubLeftWingWidget;
 	TSharedPtr<SWidget> HubRightWingWidget;
@@ -93,7 +91,7 @@ private:
 	TSharedRef<SWidget> BuildAuthModalOverlay();
 	void UpdateHubSlideTransforms();
 
-	bool bLastWasTour = false;
+	bool bLastWasTour = false, bLastFlight=false;
 	bool bLastWasLiveMatch = false;
 	bool bLastWasHalfTime = false;
 	bool bLastWasFullTime = false;

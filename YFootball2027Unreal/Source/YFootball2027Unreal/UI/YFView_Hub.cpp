@@ -2,6 +2,7 @@
 #include "UI/FYFStyle.h"
 #include "Data/YFootballGameInstance.h"
 #include "Data/FootballTactics.h"
+#include "Data/FootballVenues.h"
 #include "Data/FootballWeather.h"
 #include "Data/FootballTeamSpirit.h"
 #include "Match3D/FootballMatchManager.h"
@@ -17,6 +18,8 @@
 #include "Widgets/Text/STextBlock.h"
 #include "Widgets/Input/SButton.h"
 #include "Styling/CoreStyle.h"
+#include "Widgets/Input/SEditableTextBox.h"
+#include "UI/SaveBrowser.inl"
 
 namespace
 {
@@ -214,7 +217,7 @@ namespace
 	TSharedRef<SWidget> BuildClubProfileModal(const FYFViewCtx& Ctx)
 	{
 		UYFootballGameInstance* GI = Ctx.GI;
-		const FSlateBrush* CrestBrush = Ctx.GetSquadBrush(TEXT("club_crest.png"));
+		const FSlateBrush* CrestBrush = Ctx.GetCrestBrush(GI->UserCrest());
 		const int32 Rank = GI->GetUserLeagueRank();
 
 		// Active spirits list directly below crest
@@ -236,9 +239,15 @@ namespace
 				const FLinearColor TCol = SpiritToneColor(Def->Tone);
 				const TArray<FString> Effects = YFTeamSpirit::FormatEffectPills(*Def);
 				TSharedRef<SHorizontalBox> EffRow = SNew(SHorizontalBox);
-				for (int32 i = 0; i < Effects.Num() && i < 6; ++i)
+                if (Def->Category==TEXT("赞助"))
+                {
+                    EffRow->AddSlot().FillWidth(1.f)
+                        [SNew(STextBlock).Text(FText::FromString(Def->AcquireHint)).AutoWrapText(true)
+                         .Font(FYFStyle::Font(10,true)).ColorAndOpacity(FYFStyle::Lavender())];
+                }
+                else for (int32 i = 0; i < Effects.Num() && i < 6; ++i)
 				{
-					const bool bNeg = Effects[i].Contains(TEXT("-"));
+					const bool bNeg = Effects[i].Contains(TEXT("-")) || Effects[i].Contains(TEXT("−"));
 					EffRow->AddSlot().AutoWidth().Padding(0.f, 0.f, 4.f, 0.f)
 					[
 						YFMakePill(Effects[i], bNeg ? FYFStyle::DangerSoft() : FYFStyle::OkSoft(), bNeg ? FYFStyle::Danger() : FYFStyle::Ok(), 9, bNeg ? FYFStyle::Danger() : FYFStyle::Ok())
@@ -272,24 +281,23 @@ namespace
 		TSharedRef<SVerticalBox> CatalogBox = SNew(SVerticalBox);
 		for (const auto& Def : YFTeamSpirit::GetAllSpiritDefs())
 		{
-			const bool bOwned = YFTeamSpirit::HasSpirit(GI->ClubSpiritState, Def.Id);
-			const FLinearColor TCol = SpiritToneColor(Def.Tone);
+			if (Def.Category==TEXT("赞助") || YFTeamSpirit::HasSpirit(GI->ClubSpiritState, Def.Id)) continue;
 			const FString EffSummary = FString::Join(YFTeamSpirit::FormatEffectPills(Def), TEXT(" · "));
 			CatalogBox->AddSlot().AutoHeight().Padding(0.f, 2.f)
 			[
 				SNew(SBorder).BorderImage(FYFStyle::RoundedBrush(5.f))
-				.BorderBackgroundColor(bOwned ? FYFStyle::WithAlpha(FYFStyle::Lime(), 0.28f) : FYFStyle::WithAlpha(FYFStyle::SurfaceWhite(), 0.85f))
+				.BorderBackgroundColor(FYFStyle::WithAlpha(FYFStyle::SurfaceWhite(), 0.85f))
 				.Padding(FMargin(8.f, 5.f))
 				[
 					SNew(SHorizontalBox)
 					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0.f, 0.f, 6.f, 0.f)
-					[ YFMakePill(Def.NameCN, bOwned ? FYFStyle::Lime() : TCol, FYFStyle::Ink(), 9, FYFStyle::Navy()) ]
+					[ YFMakePill(Def.NameCN, FYFStyle::Lavender(), FYFStyle::Ink(), 9, FYFStyle::Navy()) ]
 					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0.f, 0.f, 8.f, 0.f)
 					[ SNew(STextBlock).Text(FText::FromString(Def.AcquireHint)).Font(FYFStyle::Font(9, true)).ColorAndOpacity(FYFStyle::Navy()) ]
 					+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
 					[ SNew(STextBlock).Text(FText::FromString(EffSummary)).Font(FYFStyle::Font(9)).ColorAndOpacity(FYFStyle::Muted()) ]
 					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
-					[ SNew(STextBlock).Text(FText::FromString(bOwned ? TEXT("已激活") : Def.LoseHint)).Font(FYFStyle::Font(9, bOwned)).ColorAndOpacity(bOwned ? FYFStyle::Ok() : FYFStyle::Muted()) ]
+					[ SNew(STextBlock).Text(FText::FromString(TEXT("未激活"))).Font(FYFStyle::Font(9, true)).ColorAndOpacity(FYFStyle::Muted()) ]
 				]
 			];
 		}
@@ -342,10 +350,10 @@ namespace
 								+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 6.f)
 								[
 									SNew(SHorizontalBox)
-									+ SHorizontalBox::Slot().FillWidth(1.f) [ SNew(STextBlock).Text(FText::FromString(TEXT("球队精神"))).Font(FYFStyle::Font(12, true)).ColorAndOpacity(FYFStyle::Lime()) ]
+									+ SHorizontalBox::Slot().FillWidth(1.f) [ SNew(STextBlock).Text(FText::FromString(TEXT("当前生效的球队精神"))).Font(FYFStyle::Font(12, true)).ColorAndOpacity(FYFStyle::Lime()) ]
 									+ SHorizontalBox::Slot().AutoWidth() [ SNew(STextBlock).Text(FText::FromString(FString::Printf(TEXT("激活 %d 项"), GI->ClubSpiritState.ActiveSpirits.Num()))).Font(FYFStyle::Font(10, true)).ColorAndOpacity(FYFStyle::Lavender()) ]
 								]
-								+ SVerticalBox::Slot().AutoHeight() [ ActiveBox ]
+								+ SVerticalBox::Slot().AutoHeight() [ SNew(SBox).MaxDesiredHeight(182.f)[ SNew(SScrollBox) + SScrollBox::Slot()[ ActiveBox ] ] ]
 							]
 						]
 						// Lifetime Club Statistics 2x4 Grid
@@ -367,7 +375,7 @@ namespace
 						]
 						// Base Team Spirit Unlock Catalog
 						+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 4.f)
-						[ SNew(STextBlock).Text(FText::FromString(TEXT("球队精神"))).Font(FYFStyle::Font(11, true)).ColorAndOpacity(FYFStyle::Navy()) ]
+						[ SNew(STextBlock).Text(FText::FromString(TEXT("未解锁条件  /  以下效果均未生效"))).Font(FYFStyle::Font(11, true)).ColorAndOpacity(FYFStyle::Navy()) ]
 						+ SVerticalBox::Slot().FillHeight(1.f) [ SNew(SScrollBox) + SScrollBox::Slot() [ CatalogBox ] ]
 					]
 				]
@@ -591,11 +599,22 @@ TSharedRef<SWidget> YFBuildHubView(const FYFViewCtx& Ctx)
 	FYFUIState* St = Ctx.State;
 	if (!GI || !St) return SNullWidget::NullWidget;
 
-	// ---- Unauthenticated Gate: center open to admire 3D Stadium + clean right login dock ----
+	if (St->SaveBrowser && !GI->IsOnline()) return FYFSaveBrowser::Build(Ctx);
+    // ---- Unauthenticated Gate: center open to admire 3D Stadium + clean right login dock ----
 	if (!GI->IsAuthenticated())
 	{
-		const bool bOnline = (GI->ConnState == EAuthConnState::UnauthenticatedOnline);
-		return SNew(SOverlay)
+		auto Actions=SNew(SVerticalBox);
+        auto Action=[&](FString Text,EYFButtonVariant Variant,FOnClicked Click){
+            Actions->AddSlot().AutoHeight().Padding(0,4)
+                [SNew(SYFNeoButton).Label(Text).Variant(Variant).MinHeight(42).FontSize(13).OnClicked(Click)];
+        };
+        {
+            Action(TEXT("在线登录"),EYFButtonVariant::Lime,FOnClicked::CreateLambda([Ctx]{Ctx.OpenAuth(false);return FReply::Handled();}));
+            Action(TEXT("注册在线账号"),EYFButtonVariant::Cream,FOnClicked::CreateLambda([Ctx]{Ctx.OpenAuth(true);return FReply::Handled();}));
+            Action(TEXT("本地开始"),EYFButtonVariant::Navy,FOnClicked::CreateLambda([Ctx]{FYFSaveBrowser::Open(Ctx);Ctx.Refresh();return FReply::Handled();}));
+            Actions->AddSlot().AutoHeight().Padding(0,12,0,0)[YFTourButton(Ctx,false)];
+        }
+        return SNew(SOverlay)
 			+ SOverlay::Slot() [ SNew(SYFHubOrbitSurface).MatchMgr(Ctx.MatchMgr) ]
 			+ SOverlay::Slot().HAlign(HAlign_Right).VAlign(VAlign_Center).Padding(FMargin(0.f, 0.f, 26.f, 0.f))
 			[
@@ -605,24 +624,19 @@ TSharedRef<SWidget> YFBuildHubView(const FYFViewCtx& Ctx)
 					[
 						SNew(SVerticalBox)
 						+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Left)
-						[ YFMakePill(bOnline ? TEXT("在线") : TEXT("离线"), bOnline ? FYFStyle::Lime() : FYFStyle::Pink(), FYFStyle::Ink(), 10, FYFStyle::Navy()) ]
-						+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 10.f, 0.f, 16.f)
-						[ SNew(STextBlock).Text(FText::FromString(TEXT("YFootball 2027"))).Font(FYFStyle::Font(20, true)).ColorAndOpacity(FYFStyle::Navy()) ]
-						+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 8.f)
-						[ SNew(SYFNeoButton).Label(TEXT("登录")).HasIcon(true).Icon(EYFIcon::User).Variant(EYFButtonVariant::Lime).MinHeight(40.f).OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.OpenAuth(false); return FReply::Handled(); })) ]
-						+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 8.f)
-						[ SNew(SYFNeoButton).Label(TEXT("注册")).Variant(EYFButtonVariant::Navy).MinHeight(36.f).OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.OpenAuth(true); return FReply::Handled(); })) ]
-						+ SVerticalBox::Slot().AutoHeight()
-						[ YFTourButton(Ctx,false) ]
-                        + SVerticalBox::Slot().AutoHeight().Padding(0,8,0,0)
-                        [ SNew(SYFNeoButton).Label(TEXT("重新连接")).HasIcon(true).Icon(EYFIcon::Refresh).Variant(EYFButtonVariant::Cream).MinHeight(34.f).OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.GI->ProbeServerAndRestoreSession(); Ctx.Refresh(); return FReply::Handled(); })) ]
+						[ YFMakePill(TEXT("选择游戏方式"),FYFStyle::Lime(),FYFStyle::Ink(),10,FYFStyle::Navy()) ]
+                        + SVerticalBox::Slot().AutoHeight().Padding(0,12,0,6)
+                        [ SNew(STextBlock).Text(FText::FromString(TEXT("YFootball 2027"))).Font(FYFStyle::Font(20,true)).ColorAndOpacity(FYFStyle::Navy()) ]
+                        + SVerticalBox::Slot().AutoHeight().Padding(0,0,0,12)
+                        [ SNew(STextBlock).Text(FText::FromString(TEXT("在线账号可参与限时卡池，进度保存在服务器。本地生涯可离线游玩。"))).AutoWrapText(true).Font(FYFStyle::Font(11)).ColorAndOpacity(FYFStyle::Muted()) ]
+                        + SVerticalBox::Slot().AutoHeight()[ Actions ]
 					]
 				]
 			];
 	}
 
 	// ---- Authenticated Hub: 40% Left Wing | 20% Hollow 3D Orbit Center | 40% Right Wing (slides off for Panorama!) ----
-	const FFootballClubInfo Opp = GI->GetClubById(GI->ActiveOpponentClubId);
+	const FFootballClubInfo Opp = GI->GetClubById(GI->NextOpponent());
 	const int32 DaysToMatch = GI->GetDaysUntilNextMatch();
 	const int32 Rank = GI->GetUserLeagueRank();
 	const float AvgOVR = GI->GetTeamAverageOVR();
@@ -643,9 +657,9 @@ TSharedRef<SWidget> YFBuildHubView(const FYFViewCtx& Ctx)
 	const FLineBalanceSummary Bal = GI->GetSquadLineBalance();
 	const FCalendarDateInfo TodayInfo = GI->GetDateInfo(0);
 	const FString ConnLabel = GI->GetConnStatusLabel();
-	const FLinearColor ConnBg = GI->IsOnline() ? FYFStyle::Lime() : (GI->IsOfflineCached() ? FYFStyle::Pink() : FYFStyle::Lavender());
+	const FLinearColor ConnBg = GI->IsOnline() ? FYFStyle::Lime() : FYFStyle::Lavender();
 
-	const FSlateBrush* CrestBrush = Ctx.GetSquadBrush(TEXT("club_crest.png"));
+	const FSlateBrush* CrestBrush = Ctx.GetCrestBrush(GI->UserCrest());
 	const FSlateBrush* CoachBrush = Ctx.GetSquadBrush(Coach.AvatarFile);
 	const FSlateBrush* HubMatchday = Ctx.GetHubBrush(TEXT("hub_matchday.png"));
 	const FSlateBrush* HubSquad    = Ctx.GetHubBrush(TEXT("hub_squad.png"));
@@ -671,7 +685,8 @@ TSharedRef<SWidget> YFBuildHubView(const FYFViewCtx& Ctx)
 				SNew(SYFNeoBox).FillColor(FYFStyle::BgCream()).FillAlpha(0.92f).BorderColor(FYFStyle::Navy()).ShadowColor(FYFStyle::Violet()).ShadowOffset(FVector2D(3.f, 3.f)).ContentPadding(FMargin(12.f, 9.f)).UseBlur(false)
 				[
 					SNew(SHorizontalBox)
-					+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
+					 + SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0,0,7,0)[YFGlobe(Ctx)]
+                    + SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
 					[
 						SNew(SButton).ButtonStyle(&FCoreStyle::Get().GetWidgetStyle<FButtonStyle>("NoBorder")).ContentPadding(0.f)
 						.OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.State->bShowClubProfileModal = true; Ctx.Refresh(); return FReply::Handled(); }))
@@ -701,19 +716,19 @@ TSharedRef<SWidget> YFBuildHubView(const FYFViewCtx& Ctx)
 											: StaticCastSharedRef<SWidget>(SNullWidget::NullWidget)
 									]
 								]
-								+ SVerticalBox::Slot().AutoHeight() [ SNew(STextBlock).Text(FText::FromString(FString::Printf(TEXT("排名 #%d · 球场 Lv.%d · 持有 %d 卡"), Rank, GI->StadiumLevel, GI->OwnedPlayers.Num()))).Font(FYFStyle::Font(10)).ColorAndOpacity(FYFStyle::Muted()) ]
+								+ SVerticalBox::Slot().AutoHeight() [ SNew(STextBlock).Text(FText::FromString(FString::Printf(TEXT("排名 #%d · %s Lv.%d · %d 卡"), Rank, *GI->GroundTitle(GI->HomeVenue), GI->StadiumLevel, GI->OwnedPlayers.Num()))).Font(FYFStyle::Font(10)).ColorAndOpacity(FYFStyle::Muted()) ]
 							]
 						]
 					]
 					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(6.f, 0.f, 6.f, 0.f)
 					[
 						SNew(SYFNeoButton).Label(ConnLabel).Variant(EYFButtonVariant::Cream).MinHeight(26.f).FontSize(9).ShadowOffset(1.5f).ContentPadding(FMargin(7.f, 2.f))
-						.OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.GI->ProbeServerAndRestoreSession(); Ctx.Refresh(); return FReply::Handled(); }))
+						.OnClicked(FOnClicked::CreateLambda([Ctx]() { if(Ctx.GI->IsLocalCareer()) FYFSaveBrowser::Open(Ctx); else Ctx.GI->ProbeServerAndRestoreSession(); Ctx.Refresh(); return FReply::Handled(); }))
 					]
 					+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 					[
-						SNew(SYFNeoButton).HasIcon(true).Icon(EYFIcon::Logout).Label(GI->Backend.LoggedInUser).Variant(EYFButtonVariant::Navy).MinHeight(26.f).FontSize(9).ShadowOffset(1.5f).ContentPadding(FMargin(7.f, 2.f))
-						.OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.GI->LogoutPlayer(); Ctx.Navigate(EYFPage::Hub); return FReply::Handled(); }))
+						SNew(SYFNeoButton).HasIcon(true).Icon(EYFIcon::Logout).Label(GI->IsLocalCareer()?FString(TEXT("存档退出")):GI->Backend.LoggedInUser).Variant(EYFButtonVariant::Navy).MinHeight(26.f).FontSize(9).ShadowOffset(1.5f).ContentPadding(FMargin(7.f, 2.f))
+						.OnClicked(FOnClicked::CreateLambda([Ctx]() { if (Ctx.GI->IsOnline()) Ctx.GI->FlushCareer(); if (Ctx.GI->bSavingState || Ctx.GI->bIsSyncing || !Ctx.GI->InFlightReport.IsEmpty() || Ctx.State->bGachaPullPending) {Ctx.Toast(TEXT("正在同步，请稍候"));return FReply::Handled();} Ctx.GI->LogoutPlayer(); if(Ctx.GI->IsAuthenticated()) return FReply::Handled(); *Ctx.State=FYFUIState{}; Ctx.Navigate(EYFPage::Hub); return FReply::Handled(); }))
 					]
 				]
 			]
@@ -935,23 +950,12 @@ TSharedRef<SWidget> YFBuildHubView(const FYFViewCtx& Ctx)
 						]
 						+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0.f, 0.f, 4.f, 0.f)
 						[
-							SNew(SYFNeoButton).Label(TEXT("+1天")).Variant(EYFButtonVariant::Cream).MinHeight(24.f).FontSize(9).ShadowOffset(1.5f).ContentPadding(FMargin(7.f, 2.f))
-							.OnClicked(FOnClicked::CreateLambda([Ctx]()
-							{
-								Ctx.GI->AdvanceOneDay();
-								Ctx.GI->SaveLocalClubCache();
-								Ctx.State->bShowWeatherModal = true;
-								Ctx.Refresh();
-								return FReply::Handled();
-							}))
-						]
-						+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
-						[
-							SNew(SYFNeoButton).Label(TEXT("比赛日")).Variant(EYFButtonVariant::Lime).MinHeight(24.f).FontSize(9).ShadowOffset(1.5f).ContentPadding(FMargin(8.f, 2.f))
-							.OnClicked(FOnClicked::CreateLambda([Ctx]()
-							{
-								Ctx.GI->AdvanceToNextMatchDay();
-								Ctx.GI->SaveLocalClubCache();
+							SNew(SYFNeoButton).Label(TEXT("推进下一天")).Enabled(!GI->IsMatchDayToday())
+                            .Variant(EYFButtonVariant::Lime).MinHeight(30.f).MinWidth(136.f).FontSize(11).ShadowOffset(1.5f)
+                            .OnClicked(FOnClicked::CreateLambda([Ctx]()
+                            {
+                                Ctx.GI->AdvanceOneDay();
+                                Ctx.GI->FlushCareer();
 								Ctx.State->bShowWeatherModal = true;
 								Ctx.Refresh();
 								return FReply::Handled();
@@ -968,7 +972,7 @@ TSharedRef<SWidget> YFBuildHubView(const FYFViewCtx& Ctx)
 				[
 					MakeBentoCoverTile(
 						HubMatchday,
-						FString::Printf(TEXT("ROUND %d  ·  %d 天后"), GI->CurrentRoundIndex + 1, DaysToMatch),
+						DaysToMatch==0 ? TEXT("今日比赛  ·  完赛后可推进") : FString::Printf(TEXT("距下场比赛  ·  %d 天"), DaysToMatch),
 						FString::Printf(TEXT("%s  VS  %s"), *GI->UserClubNameCN, *Opp.NameCN),
 						FootballHelpers::DifficultyToCN(GI->SelectedDifficulty),
 						FYFStyle::Lime(),
@@ -976,17 +980,17 @@ TSharedRef<SWidget> YFBuildHubView(const FYFViewCtx& Ctx)
 						SNew(SHorizontalBox)
 						+ SHorizontalBox::Slot().FillWidth(1.f).Padding(0.f, 0.f, 6.f, 0.f)
 						[
-							SNew(SYFNeoButton).Label(TEXT("3D 人机对战")).HasIcon(true).Icon(EYFIcon::Play).Variant(EYFButtonVariant::Lime).MinHeight(32.f).FontSize(11).ShadowOffset(2.f)
+							SNew(SYFNeoButton).Label(TEXT("3D 人机对战")).Enabled(GI->IsMatchDayToday()).HasIcon(true).Icon(EYFIcon::Play).Variant(EYFButtonVariant::Lime).MinHeight(32.f).FontSize(11).ShadowOffset(2.f)
 							.OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.StartMatch(true); return FReply::Handled(); }))
 						]
 						+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 6.f, 0.f)
 						[
-							SNew(SYFNeoButton).Label(TEXT("观战")).Variant(EYFButtonVariant::DarkGhost).MinHeight(32.f).FontSize(10).ShadowOffset(2.f)
+							SNew(SYFNeoButton).Label(TEXT("观战")).Enabled(GI->IsMatchDayToday()).Variant(EYFButtonVariant::DarkGhost).MinHeight(32.f).FontSize(10).ShadowOffset(2.f)
 							.OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.StartMatch(false); return FReply::Handled(); }))
 						]
 						+ SHorizontalBox::Slot().AutoWidth()
 						[
-							SNew(SYFNeoButton).Label(TEXT("速模")).Variant(EYFButtonVariant::Violet).MinHeight(32.f).FontSize(10).ShadowOffset(2.f)
+							SNew(SYFNeoButton).Label(TEXT("速模")).Enabled(GI->IsMatchDayToday()).Variant(EYFButtonVariant::Violet).MinHeight(32.f).FontSize(10).ShadowOffset(2.f)
 							.OnClicked(FOnClicked::CreateLambda([Ctx]()
 							{
 								if (Ctx.GI)
@@ -1029,7 +1033,7 @@ TSharedRef<SWidget> YFBuildHubView(const FYFViewCtx& Ctx)
 				]
 				+ SHorizontalBox::Slot().FillWidth(0.44f)
 				[
-					MakeBentoCoverTile(HubMarket, TEXT("SCOUT & MARKET"), TEXT("市场"), GI->ServerPools.Num() > 0 ? FString::Printf(TEXT("%d 限时"), GI->ServerPools.Num()) : TEXT("招募"), FYFStyle::VioletBright(),
+					MakeBentoCoverTile(HubMarket, TEXT("SCOUT & MARKET"), TEXT("市场"), GI->HasFreeTen()?FString(TEXT("首胜免费十连")):GI->ServerPools.Num() > 0 ? FString::Printf(TEXT("%d 限时"), GI->ServerPools.Num()) : TEXT("招募"), FYFStyle::VioletBright(),
 						FOnClicked::CreateLambda([Ctx]() { Ctx.Navigate(EYFPage::Market); return FReply::Handled(); }))
 				]
 			]
@@ -1039,7 +1043,7 @@ TSharedRef<SWidget> YFBuildHubView(const FYFViewCtx& Ctx)
 				SNew(SBox).HeightOverride(88.f)
 				[
 					MakeBentoCoverTile(HubFinance, TEXT("EXCHANGE & CLUB FINANCE"), TEXT("财务与交易所"), FString::Printf(TEXT("球场 Lv.%d"), GI->StadiumLevel), FYFStyle::Lime(),
-						FOnClicked::CreateLambda([Ctx]() { Ctx.Navigate(EYFPage::Finance); return FReply::Handled(); }),
+						FOnClicked::CreateLambda([Ctx]() { Ctx.State->FinancePage=0; Ctx.Navigate(EYFPage::Finance); return FReply::Handled(); }),
 						SNew(STextBlock).Text(FText::FromString(FString::Printf(TEXT("赞助 %s/月  ·  负债 %s"), *FYFStyle::FormatEur(GI->GetMonthlySponsorIncome()), *FYFStyle::FormatEur(GI->GetTotalDebtEur())))).Font(FYFStyle::Font(10, true)).ColorAndOpacity(FYFStyle::Lime()))
 				]
 			]

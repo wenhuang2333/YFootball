@@ -552,8 +552,8 @@ bool FSimMatchWorld::RestartDelay()
         (SetPieceType!=K::GoalKick && !Throw)) return false;
     // Only actual, avoidable waiting is fed to this function. Ordinary
     // preparation, assisted retrieval and the committed delivery are exempt.
-    if (Ball.OwnerIdx<0 || Players[Ball.OwnerIdx].WindTicks ||
-        PhaseTimer<=(Throw?.94f:1.22f)) return false;
+    if (Ball.OwnerIdx<0 || Players[Ball.OwnerIdx].WindTicks || QueuedOwner>=0 ||
+        (PhaseTimer<=(Throw?.94f:1.22f) && !AwaitingRestartInput())) return false;
     for (const auto& Q:Players)
     {
         if (Q.Team==SetPieceTeam || Q.Unavailable()) continue;

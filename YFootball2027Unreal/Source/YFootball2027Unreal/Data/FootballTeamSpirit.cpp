@@ -1,5 +1,6 @@
 #include "Data/FootballTeamSpirit.h"
 #include "Data/FootballTactics.h"
+#include "Data/SponsorCatalog.h"
 
 namespace YFTeamSpirit
 {
@@ -143,8 +144,44 @@ namespace YFTeamSpirit
 			D.MatchBonusPct = 20;
 			Defs.Add(D);
 		}
-		return Defs;
-	}
+        for (int I=0;I<UE_ARRAY_COUNT(YFPartner::Brands);++I)
+        for (int Term:{3,12,36})
+        {
+            const int N=ClubEconomy::Grade(Term);
+            FTeamSpiritDef D;
+            D.Id=YFPartner::Id(I,Term);
+            D.NameCN=YFPartner::Brands[I].Name;
+            D.Category=TEXT("赞助");
+            D.AcquireHint=YFPartner::Effect(I,Term);
+            D.LoseHint=TEXT("到期或解约失效");
+            D.StatDelta=ZeroStats();
+            auto& B=D.StatDelta;
+            switch (I)
+            {
+                case ClubEconomy::Orbit: D.TrainingExpPct=5*N; break;
+                case ClubEconomy::Volt: B.Speed=N; B.Vision=-N; break;
+                case ClubEconomy::North:
+                    B.Dribbling=B.Balance=B.Interception=N==3?-2:-1;
+                    D.Tone=ESpiritTone::Negative; break;
+                case ClubEconomy::Glove: B.GKReflexes=2*N; B.GKCatching=-N; break;
+                case ClubEconomy::Shield: B.Strength=2*N; B.Tackling=N; B.Agility=-2*N; break;
+                case ClubEconomy::Flank: B.Crossing=3*N; B.ShortPass=-N; break;
+                case ClubEconomy::Spring: B.Jumping=2*N; B.Heading=N; B.Balance=-2*N; break;
+                case ClubEconomy::Range: B.LongShot=3*N; B.ShotPower=N; B.Finishing=-2*N; break;
+                case ClubEconomy::Stride: B.Burst=3*N; B.Stamina=-2*N; break;
+                case ClubEconomy::Touch: B.BallControl=2*N; B.FirstTouch=N; B.LongPass=-2*N; break;
+                case ClubEconomy::Optic: B.Vision=2*N; B.ThroughPass=N; B.Dribbling=-2*N; break;
+                case ClubEconomy::Press: B.Interception=2*N; B.DefEngagement=N; B.Marking=-2*N; break;
+                case ClubEconomy::Light: D.TrainingExpPct=-5*N; break;
+                case ClubEconomy::Rest: D.OffPitchEnergyDelta=N; D.TrainingExpPct=-4*N; break;
+                case ClubEconomy::Academy: D.TrainingExpPct=-4*N; break;
+                case ClubEconomy::Build: D.MatchBonusPct=-5*N; break;
+                case ClubEconomy::Scout: D.MatchBonusPct=-4*N; break;
+            }
+            Defs.Add(D);
+        }
+        return Defs;
+    }
 
 	const FTeamSpiritDef* FindSpiritDef(const FString& SpiritId)
 	{
@@ -189,6 +226,7 @@ namespace YFTeamSpirit
 	TArray<FString> FormatEffectPills(const FTeamSpiritDef& Def)
 	{
 		TArray<FString> Out;
+        if (Def.Category==TEXT("赞助")) {Out.Add(Def.AcquireHint);return Out;}
 		if (Def.MatchBonusPct != 0)
 		{
 			Out.Add(FString::Printf(TEXT("赛后奖金 %+d%%"), Def.MatchBonusPct));
@@ -231,7 +269,8 @@ namespace YFTeamSpirit
 
 	FString FormatDurationLabel(const FActiveTeamSpirit& Active, const FTeamSpiritDef& Def)
 	{
-		if (Active.bPermanent || Def.bPermanent) return TEXT("永久");
+		if (Def.Category==TEXT("赞助")) return FString::Printf(TEXT("余 %d 期"),Active.ProgressCount);
+        if (Active.bPermanent || Def.bPermanent) return TEXT("永久");
 		if (Active.RemainingMatches > 0) return FString::Printf(TEXT("剩 %d 场"), Active.RemainingMatches);
 		if (Active.RemainingDays > 0) return FString::Printf(TEXT("剩 %d 天"), Active.RemainingDays);
 		if (Def.Id == ID_PressAdvantage) return FString::Printf(TEXT("平/负失 · 进阶 %d/5"), Active.ProgressCount);

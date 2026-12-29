@@ -190,7 +190,7 @@ struct FFootballPlayerCard
 	UPROPERTY(EditAnywhere, BlueprintReadWrite) bool bLocked = false;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite) FString Series = TEXT("普通");
 	UPROPERTY(EditAnywhere, BlueprintReadWrite) FString ServerCardId;
-	UPROPERTY(EditAnywhere, BlueprintReadWrite) FString ArtUrl;
+	UPROPERTY(EditAnywhere, BlueprintReadWrite) FString ArtKey;
 
 	bool HasSkill(const TCHAR* SkillName) const
 	{
@@ -304,6 +304,8 @@ struct FMatchSettlementReport
 	UPROPERTY(EditAnywhere, BlueprintReadWrite) float HomePossessionPct = 50.f;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite) int64 MatchRevenueEur = 0;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite) bool bWasQuickSim = false;
+    UPROPERTY() bool bForfeit = false;
+    int32 BestScorerGoals = 0, YoungGoals = 0, DefenderGoals = 0, DistinctScorers = 0;
 	UPROPERTY(EditAnywhere, BlueprintReadWrite) TArray<FString> GoalScorerLog;
     UPROPERTY(BlueprintReadOnly) FString MatchId;
     UPROPERTY(BlueprintReadOnly) bool bEventMatch = false;
@@ -384,6 +386,15 @@ struct FSponsorSlot
 	UPROPERTY(BlueprintReadWrite) int64 MonthlyIncomeEur = 0;
 	UPROPERTY(BlueprintReadWrite) int32 MonthsLeft = 0;
 	UPROPERTY(BlueprintReadWrite) bool bSigned = false;
+    UPROPERTY() int32 Term = 12;
+    UPROPERTY() int32 ContractDays = 0;
+    UPROPERTY() int32 Progress = 0;
+    UPROPERTY() int32 Breaches = 0;
+    UPROPERTY() int32 Rounds = 0;
+    UPROPERTY() int32 Offer = 0;
+    UPROPERTY() int32 LastAsk = 0;
+    UPROPERTY() int32 Seed = 0;
+    UPROPERTY() FString SignedDate;
 };
 
 USTRUCT(BlueprintType)
@@ -396,7 +407,7 @@ struct FServerPoolTarget
 	UPROPERTY(BlueprintReadOnly) FString Pos;
 	UPROPERTY(BlueprintReadOnly) int32 OVR = 0;
 	UPROPERTY(BlueprintReadOnly) int32 ProbUnits = 0;
-	UPROPERTY(BlueprintReadOnly) FString ArtUrl;
+	UPROPERTY(BlueprintReadOnly) FString CardFile;
 };
 
 USTRUCT(BlueprintType)
@@ -484,7 +495,7 @@ struct FServerCardItem
 	UPROPERTY(BlueprintReadOnly) FString SourceKind;
 	UPROPERTY(BlueprintReadOnly) int32 OVR = 0;
 	UPROPERTY(BlueprintReadOnly) int32 Stars = 0;
-	UPROPERTY(BlueprintReadOnly) FString ThumbUrl;
+	UPROPERTY(BlueprintReadOnly) FString CardFile;
 };
 
 USTRUCT(BlueprintType)

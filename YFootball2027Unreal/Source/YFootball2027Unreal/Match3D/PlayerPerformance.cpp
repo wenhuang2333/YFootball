@@ -619,7 +619,9 @@ void FPlayerPresentation::Choose(const YSim::FSimPlayer& P,const FVector& Ball,c
         return;
     }
     if(Keeper && Gather.Tracking && (Recovery<=0 || Section==4 || Stop.Cradling)){
-        Select(TEXT("KeeperGather"),Gather.Frame,false,Gather.Blend);
+        // Retain the walk/jog cycle below the waist while cradling the ball.
+        const bool Walking=Carry && P.HoldTime>0 && Speed>.35f && P.GripAge()>=.40f;
+        Select(TEXT("KeeperGather"),Gather.Frame,false,Gather.Blend,Walking);
         if(Clip){
             SelectedDive=NAME_None;
             Grounded=false;

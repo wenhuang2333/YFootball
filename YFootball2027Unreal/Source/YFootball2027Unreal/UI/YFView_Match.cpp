@@ -91,6 +91,13 @@ namespace
 		return N.Left(8);
 	}
 
+    FLinearColor StaminaTint(float Energy)
+    {
+        return Energy>=100.f?FLinearColor(.03f,.38f,1.f):
+            Energy>=70.f?FLinearColor(.04f,.84f,.18f):
+            Energy>=40.f?FLinearColor(1.f,.76f,.02f):Energy>0.f?FLinearColor(.96f,.04f,.03f):FLinearColor::Black;
+    }
+
     // Project against the actual camera (including the opening move), then
     // convert back to local Slate coordinates to account for viewport DPI.
     class SMatchPlayerNames final : public SLeafWidget
@@ -113,13 +120,76 @@ namespace
             if (!Match || !Match->GetWorld()) return Layer;
             const auto& Game=Match->GetSimWorld();
             const auto Pair=YSim::MatchNamePair(Game);
-            if (Pair[0]<0) return Layer;
             auto* PC=Match->GetWorld()->GetFirstPlayerController();
             if (!PC) return Layer;
             int32 Width=0,Height=0;
             PC->GetViewportSize(Width,Height);
             const FVector2D Size=Geo.GetLocalSize();
             if (Width<=0 || Height<=0 || Size.X<260 || Size.Y<140) return Layer;
+            const int Owner=Game.ChargeTarget();
+            int Focus=Owner>=0 && Owner<11 ? Owner : Game.HumanControlledIdx;
+            if (!Game.ControlsPlayer() && (Owner<0 || Owner>=11))
+            {
+                const auto& Plan=Game.GetTacticalState().Team[0];
+                if (Owner<0 && Plan.Receiver>=0 && Plan.Passer==Game.Ball.LastTouchPlayerIdx)
+                    Focus=Plan.Receiver;
+                else
+                {
+                float Best=1.e6f;
+                for (int I=1;I<11;++I)
+                {
+                    const auto& Defender=Game.Players[I];
+                    const float D=(Defender.Pos-Game.Ball.Pos).Len2D();
+                    if (!Defender.Unavailable() && D<Best) { Best=D; Focus=I; }
+                }
+                }
+            }
+            if (Focus>=0 && Focus<11 && !Game.Players[Focus].Unavailable() &&
+                Game.Phase!=YSim::EMatchPhase::HalfTime && Game.Phase!=YSim::EMatchPhase::FullTime)
+            {
+                const auto& Player=Game.Players[Focus];
+                const FVector Foot(Player.Pos.X*100.,Player.Pos.Y*100.,3.);
+                const FVector Forward(FMath::Cos(Player.FacingYawRad),FMath::Sin(Player.FacingYawRad),0.);
+                FVector2D Base,Tip;
+                if (PC->ProjectWorldLocationToScreen(Foot,Base,true) &&
+                    PC->ProjectWorldLocationToScreen(Foot+Forward*100.,Tip,true))
+                {
+                    const FVector2D Scale=Size/FVector2D(Width,Height);
+                    const FVector2D Centre=Base*Scale;
+                    const auto Ink=Game.ControlsPlayer()?FYFStyle::Lime():FLinearColor(.4f,.87f,1.f,.88f);
+                    const auto Stroke=[&](TArray<FVector2D> Points,FLinearColor Color,float Weight)
+                    {
+                        FSlateDrawElement::MakeLines(Out,Layer++,Geo.ToPaintGeometry(),MoveTemp(Points),
+                            ESlateDrawEffect::None,Color,true,Weight);
+                    };
+                    // Project each point on the turf. Perspective, elevation and camera roll
+                    // affect the arrow and rim identically.
+                    const FVector Right(-Forward.Y,Forward.X,0.);
+                    const auto Project=[&](double X,double Y)
+                    {
+                        FVector2D Pixel;
+                        return PC->ProjectWorldLocationToScreen(Foot+X*Forward+Y*Right,Pixel,true)?Pixel*Scale:Centre;
+                    };
+                    const double R=FMath::Clamp(((Tip-Base)*Scale).Size()*.78,8.,32.);
+                    TArray<FVector2D> Ring;
+                    for (int J=0;J<=40;++J)
+                        Ring.Add(Project(78.*FMath::Cos(J*PI/20.),78.*FMath::Sin(J*PI/20.)));
+                    TArray<FVector2D> Arrow{Project(84,-25),Project(129,0),Project(84,25)};
+                    Stroke(Ring,FYFStyle::WithAlpha(FYFStyle::NavyDeep(),.82f),4.f);
+                    Stroke(Ring,Ink,2.f);
+                    Stroke(Arrow,FYFStyle::NavyDeep(),6.f);
+                    Stroke(Arrow,Ink,3.f);
+                    const float Gauge=Game.HeaderInput.Owner==Focus && Match->ChargeGauge()<0.f ?
+                        Game.HeaderInput.Cmd.ChargeRatio : Match->ChargeGauge();
+                    if (Gauge>=0.f)
+                    {
+                        const auto Begin=Centre+FVector2D(-25.,R+16.);
+                        Stroke({Begin,Begin+FVector2D(50.,0.)},FYFStyle::NavyDeep(),8.f);
+                        Stroke({Begin,Begin+FVector2D(50.*Gauge,0.)},Gauge>.8f?FYFStyle::Gold():FYFStyle::Lime(),4.f);
+                    }
+                }
+            }
+            if (Pair[0]<0) return Layer;
             const auto Font=FYFStyle::Font(12,true);
             const auto Measure=FSlateApplication::Get().GetRenderer()->GetFontMeasureService();
             struct FTag
@@ -159,7 +229,8 @@ namespace
                         Tag.Text=FString(Game.Players[Pair[I]].Team?TEXT("对 "):TEXT("我 "))+Tag.Text.Left(5);
                     Tag.Text+=FString::Printf(TEXT(" · %d"),Number);
                 }
-                Tag.Extent=FVector2D(Measure->Measure(Tag.Text,Font))+FVector2D(18,5);
+                Tag.Extent=FVector2D(Measure->Measure(Tag.Text,Font))+FVector2D(18,12);
+                Tag.Extent.X=FMath::Max(56.,Tag.Extent.X);
                 Names[I]={{Tag.Head.X,Tag.Head.Y},Tag.Extent.X,Tag.Extent.Y};
             }
             YSim::Names::Box BallArea;
@@ -188,12 +259,20 @@ namespace
                         TArray<FVector2D>{Centre,Tag.Head},ESlateDrawEffect::None,Fill,true,1.8f);
                 FSlateDrawElement::MakeBox(Out,Layer+1,Rect(Tag.Top,Tag.Extent),FYFStyle::RoundedBrush(5.f),
                     ESlateDrawEffect::None,Fill);
-                FSlateDrawElement::MakeBox(Out,Layer+2,Rect(Tag.Top+FVector2D(4,4),{4,Tag.Extent.Y-8.}),
+                FSlateDrawElement::MakeBox(Out,Layer+2,Rect(Tag.Top+FVector2D(4,4),{4,Tag.Extent.Y-14.}),
                     FYFStyle::RoundedBrush(2.f),ESlateDrawEffect::None,Tag.Kit);
                 FSlateDrawElement::MakeText(Out,Layer+2,Rect(Tag.Top+FVector2D(11,2),Tag.Extent),
                     Tag.Text,Font,ESlateDrawEffect::None,I==0?FYFStyle::NavyDeep():FLinearColor::White);
+                const float Energy=FMath::Clamp(Game.Players[Pair[I]].Stamina,0.f,100.f);
+                const auto Origin=Tag.Top+FVector2D(4.,Tag.Extent.Y-7.);
+                const double Span=Tag.Extent.X-8.;
+                FSlateDrawElement::MakeBox(Out,Layer+2,Rect(Origin,{Span,5}),FYFStyle::WhiteBrush(),
+                    ESlateDrawEffect::None,FLinearColor::Black);
+                if (Energy>0.f)
+                    FSlateDrawElement::MakeBox(Out,Layer+3,Rect(Origin,{Span*Energy*.01,5}),FYFStyle::WhiteBrush(),
+                        ESlateDrawEffect::None,StaminaTint(Energy));
             }
-            return Layer+3;
+            return Layer+4;
         }
     private:
         TWeakObjectPtr<AFootballMatchManager> Manager;
@@ -1064,7 +1143,7 @@ int32 SFootballPitchRadar::OnPaint(const FPaintArgs&, const FGeometry& Geo, cons
 		const auto& P = World.Players[i];
 		if (P.Unavailable()) continue;
 		const FVector2D Pt = PitchToRadar(P.Pos.X, P.Pos.Y);
-		const bool bHuman = World.Config.bHumanControlsHome && (i == World.HumanControlledIdx);
+		const bool bHuman = World.ControlsPlayer() && (i == World.HumanControlledIdx);
 		const bool bGK = P.Profile.bIsGK;
 		const FLinearColor Fill = (P.Team == 0) ? HomeCol : AwayCol;
 		const float Luma = 0.299f * Fill.R + 0.587f * Fill.G + 0.114f * Fill.B;
@@ -1111,7 +1190,7 @@ TSharedRef<SWidget> YFBuildMatchmakingOverlay(const FYFViewCtx& Ctx)
 	if (!St || !Mgr) return SNullWidget::NullWidget;
 	const bool bFound = St->bMatchmakingFound;
 	int32 Opponent = 0;
-	const FString Ground = Ctx.GI ? YFVenues::Get(Ctx.GI->ResolveMatchVenue(Opponent)).Label : FString();
+	const FString Ground = Ctx.GI ? Ctx.GI->GroundTitle(Ctx.GI->ResolveMatchVenue(Opponent,Ctx.GI->MatchRequestTicks)) : FString();
 
 	return SNew(SBackgroundBlur)
 		.BlurStrength(7.f)
@@ -1133,7 +1212,7 @@ TSharedRef<SWidget> YFBuildMatchmakingOverlay(const FYFViewCtx& Ctx)
 					SNew(SVerticalBox)
 					+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0.f, 0.f, 0.f, 12.f)
 					[
-						YFMakePill(bFound ? FString::Printf(TEXT("匹配成功  ·  %s"), *Ground) : FString(TEXT("MATCHMAKING · 正在匹配对手")),
+						YFMakePill(bFound ? FString::Printf(TEXT("匹配成功  ·  %s"), *Ground) : FString(TEXT("赛前准备 · 正在确认对手与场地")),
 							bFound ? FYFStyle::Lime() : FYFStyle::Violet(),
 							bFound ? FYFStyle::Ink() : FLinearColor::White, 11, FYFStyle::Ink())
 					]
@@ -1160,7 +1239,7 @@ TSharedRef<SWidget> YFBuildMatchmakingOverlay(const FYFViewCtx& Ctx)
 									+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center)
 									[ SNew(STextBlock).Text(FText::FromString(TEXT("VS"))).Font(FYFStyle::NumFont(30, true)).ColorAndOpacity(FYFStyle::Gold()) ]
 									+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0.f, 4.f, 0.f, 0.f)
-									[ SNew(STextBlock).Text(FText::FromString(St->bMatchmakingHumanControl ? TEXT("人机对战") : TEXT("教练观战"))).Font(FYFStyle::Font(10, true)).ColorAndOpacity(FYFStyle::Lavender()) ]
+									[ SNew(STextBlock).Text(FText::FromString(St->bMatchmakingHumanControl ? TEXT("玩家操控") : TEXT("AI 托管"))).Font(FYFStyle::Font(10, true)).ColorAndOpacity(FYFStyle::Lavender()) ]
 								]
 								+ SHorizontalBox::Slot().FillWidth(1.f).HAlign(HAlign_Center).VAlign(VAlign_Center).Padding(8.f, 0.f)
 								[
@@ -1319,7 +1398,7 @@ TSharedRef<SWidget> YFBuildPreMatchView(const FYFViewCtx& Ctx)
             ]
 			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0.f, 0.f, 10.f, 0.f)
 			[
-				SNew(SYFNeoButton).Label(St->bPreMatchHumanControl ? TEXT("人机") : TEXT("观战"))
+				SNew(SYFNeoButton).Label(St->bPreMatchHumanControl ? TEXT("玩家操控") : TEXT("AI 托管"))
 				.Variant(St->bPreMatchHumanControl ? EYFButtonVariant::Violet : EYFButtonVariant::Cream).MinHeight(32.f).FontSize(10).ContentPadding(FMargin(8.f, 4.f))
 				.OnClicked(FOnClicked::CreateLambda([Ctx]()
 				{
@@ -1330,7 +1409,7 @@ TSharedRef<SWidget> YFBuildPreMatchView(const FYFViewCtx& Ctx)
 			]
 			+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 			[
-				SNew(SYFNeoButton).Label(TEXT("开始比赛")).HasIcon(true).Icon(EYFIcon::Play)
+				SNew(SYFNeoButton).Label(TEXT("开始比赛")).Enabled(GI && (!GI->PendingEventId.IsEmpty() || GI->IsMatchDayToday())).HasIcon(true).Icon(EYFIcon::Play)
 				.Variant(EYFButtonVariant::Lime).MinWidth(116.f).MinHeight(38.f).FontSize(13)
 				.OnClicked(FOnClicked::CreateLambda([Ctx]()
 				{
@@ -1384,7 +1463,7 @@ TSharedRef<SWidget> YFBuildInMatchSquadPanel(const FYFViewCtx& Ctx, bool bHalfTi
 		const auto& Card = GI->OwnedPlayers[OwnedIdx];
 		const bool bPendingIn = Mgr->IsOwnedIdxPendingIn(OwnedIdx);
 		const bool bSelected = (St->SelectedSubBenchOwnedIdx == OwnedIdx);
-		const FSlateBrush* Brush = !Card.ArtUrl.IsEmpty() ? Ctx.GetRemoteBrush(Card.ArtUrl) : Ctx.GetCardBrush(Card.CardFile);
+		const FSlateBrush* Brush = Ctx.GetCardBrush(Card.CardFile);
 		FVector2f UVMin, UVMax;
 		YFGetCardPortraitUV(Card.LeagueCN, UVMin, UVMax);
 
@@ -1458,7 +1537,7 @@ TSharedRef<SWidget> YFBuildInMatchSquadPanel(const FYFViewCtx& Ctx, bool bHalfTi
 		const FString PendingInName = bQueued ? Mgr->GetPendingInNameForSlot(s) : FString();
 		const int32 OwnedIdx = SlotOwned.IsValidIndex(s) ? SlotOwned[s] : -1;
 		const FSlateBrush* Brush = (GI->OwnedPlayers.IsValidIndex(OwnedIdx))
-			? (!GI->OwnedPlayers[OwnedIdx].ArtUrl.IsEmpty() ? Ctx.GetRemoteBrush(GI->OwnedPlayers[OwnedIdx].ArtUrl) : Ctx.GetCardBrush(GI->OwnedPlayers[OwnedIdx].CardFile))
+			? (Ctx.GetCardBrush(GI->OwnedPlayers[OwnedIdx].CardFile))
 			: nullptr;
 		int32 Yellow = 0, Red = 0;
 		float LiveRating = 6.2f;
@@ -1538,7 +1617,7 @@ TSharedRef<SWidget> YFBuildInMatchSquadPanel(const FYFViewCtx& Ctx, bool bHalfTi
 						[
 							SNew(SHorizontalBox)
 							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center).Padding(0.f, 0.f, 8.f, 0.f)
-							[ SNew(SBox).WidthOverride(150.f) [ SNew(SYFStatBar).Value(SP.Stamina / 100.f).Height(5.f).FillColor(SP.Stamina > 55.f ? FYFStyle::Ok() : (SP.Stamina > 35.f ? FYFStyle::Gold() : FYFStyle::Danger())) ] ]
+							[ SNew(SBox).WidthOverride(150.f) [ SNew(SYFStatBar).Value(SP.Stamina / 100.f).Height(5.f).FillColor(StaminaTint(SP.Stamina)) ] ]
 							+ SHorizontalBox::Slot().AutoWidth().VAlign(VAlign_Center)
 							[ SNew(STextBlock).Text(FText::FromString(FString::Printf(TEXT("体力 %.0f%%"), SP.Stamina))).Font(FYFStyle::Font(8, true)).ColorAndOpacity(FYFStyle::Muted()) ]
 						]
@@ -1828,7 +1907,17 @@ TSharedRef<SWidget> YFBuildPauseOverlay(const FYFViewCtx& Ctx)
 	if (St->PauseSubTab == EPauseSubTab::Menu)
 	{
 		CenterBody = SNew(SVerticalBox)
-			+ SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 14.f)
+			+ SVerticalBox::Slot().AutoHeight().HAlign(HAlign_Center).Padding(0,0,0,12)
+            [
+                SNew(SYFNeoButton).Label(W.Config.bHumanControlsHome ? TEXT("玩家操控   /   切换至 AI 托管") : TEXT("AI 托管   /   切换至玩家操控"))
+                .Variant(EYFButtonVariant::Lime).MinHeight(36.f).FontSize(12)
+                .OnClicked(FOnClicked::CreateLambda([Ctx]() {
+                    if (Ctx.MatchMgr) Ctx.MatchMgr->ToggleControlModeInMatch();
+                    Ctx.Refresh();
+                    return FReply::Handled();
+                }))
+            ]
+            + SVerticalBox::Slot().AutoHeight().Padding(0.f, 0.f, 0.f, 14.f)
 			[
 				SNew(SHorizontalBox)
 				+ SHorizontalBox::Slot().FillWidth(1.f).Padding(0.f, 0.f, 8.f, 0.f)
@@ -1836,7 +1925,7 @@ TSharedRef<SWidget> YFBuildPauseOverlay(const FYFViewCtx& Ctx)
 				+ SHorizontalBox::Slot().FillWidth(1.f).Padding(4.f, 0.f)
 				[ MakeBigCard(TEXT("指令表"), TEXT("键盘 / 手柄操作指南"), EYFIcon::Search, FYFStyle::Violet(), EPauseSubTab::Controls) ]
 				+ SHorizontalBox::Slot().FillWidth(1.f).Padding(8.f, 0.f, 0.f, 0.f)
-				[ MakeBigCard(TEXT("视角与模式"), FString::Printf(TEXT("%s · %s"), *CameraModeNameCN(Mgr->GetCameraMode()), W.Config.bHumanControlsHome ? TEXT("人机") : TEXT("观战")), EYFIcon::Orbit, FYFStyle::Gold(), EPauseSubTab::Camera) ]
+				[ MakeBigCard(TEXT("视角与模式"), FString::Printf(TEXT("%s · %s"), *CameraModeNameCN(Mgr->GetCameraMode()), W.Config.bHumanControlsHome ? TEXT("玩家操控") : TEXT("AI 托管")), EYFIcon::Orbit, FYFStyle::Gold(), EPauseSubTab::Camera) ]
 			]
 			+ SVerticalBox::Slot().AutoHeight()
 			[
@@ -1863,16 +1952,16 @@ TSharedRef<SWidget> YFBuildPauseOverlay(const FYFViewCtx& Ctx)
 			SubTitle = TEXT("指令表（键盘 / 手柄）");
 			TSharedRef<SVerticalBox> Rows = SNew(SVerticalBox);
 			const TPair<FString, FString> Keys[] = {
-				{ TEXT("WASD / 方向键 / 左摇杆"), TEXT("球员移动与带球方向") },
+				{ TEXT("WASD / 方向键 / 左摇杆"), TEXT("点按碎步，长按带球，托管中可直接接管") },
 				{ TEXT("Shift / RT"), TEXT("冲刺跑动") },
-				{ TEXT("J / 手柄 A"), TEXT("短传（无球时贴身抢断）") },
-				{ TEXT("K / 手柄 Y"), TEXT("直塞球（无球时铲球）") },
+				{ TEXT("J / 手柄 A"), TEXT("蓄力短传 / 手抛球，无球贴抢") },
+				{ TEXT("K / 手柄 Y"), TEXT("蓄力直塞，无球铲球") },
 				{ TEXT("L / 空格 / 手柄 X"), TEXT("蓄力射门（松开起脚）") },
-				{ TEXT("I / 手柄 B"), TEXT("蓄力长传 / 传中") },
+				{ TEXT("I / 手柄 B"), TEXT("蓄力长传 / 解围，松开出球") },
 				{ TEXT("E / RB"), TEXT("触发花式动作") },
 				{ TEXT("Q / LB"), TEXT("切换当前控制球员") },
 				{ TEXT("C  /  1 – 5"), TEXT("循环或直选镜头，暂停后可跟踪任一在场球员") },
-				{ TEXT("Tab"), TEXT("实时切换 人机对战 / 教练观战") },
+				{ TEXT("Tab"), TEXT("实时切换 玩家操控 / AI 托管") },
 				{ TEXT("Esc / P"), TEXT("暂停 / 返回比赛") },
 			};
 			for (const auto& K : Keys)
@@ -1971,12 +2060,12 @@ TSharedRef<SWidget> YFBuildPauseOverlay(const FYFViewCtx& Ctx)
 				SNew(SHorizontalBox)
 				+ SHorizontalBox::Slot().AutoWidth().Padding(0.f, 0.f, 10.f, 0.f)
 				[
-					SNew(SYFNeoButton).Label(TEXT("人机对战（手控）")).Active(W.Config.bHumanControlsHome).MinWidth(180.f).MinHeight(44.f).FontSize(12)
+					SNew(SYFNeoButton).Label(TEXT("玩家操控")).Active(W.Config.bHumanControlsHome).MinWidth(180.f).MinHeight(44.f).FontSize(12)
 					.OnClicked(FOnClicked::CreateLambda([Ctx]() { if (!Ctx.MatchMgr->GetSimWorld().Config.bHumanControlsHome) Ctx.MatchMgr->ToggleControlModeInMatch(); Ctx.Refresh(); return FReply::Handled(); }))
 				]
 				+ SHorizontalBox::Slot().AutoWidth()
 				[
-					SNew(SYFNeoButton).Label(TEXT("教练观战（全 AI）")).Active(!W.Config.bHumanControlsHome).MinWidth(180.f).MinHeight(44.f).FontSize(12)
+					SNew(SYFNeoButton).Label(TEXT("AI 托管（随时接管）")).Active(!W.Config.bHumanControlsHome).MinWidth(180.f).MinHeight(44.f).FontSize(12)
 					.OnClicked(FOnClicked::CreateLambda([Ctx]() { if (Ctx.MatchMgr->GetSimWorld().Config.bHumanControlsHome) Ctx.MatchMgr->ToggleControlModeInMatch(); Ctx.Refresh(); return FReply::Handled(); }))
 				]
 			];
@@ -2062,14 +2151,14 @@ TSharedRef<SWidget> YFBuildPauseOverlay(const FYFViewCtx& Ctx)
 					SNew(SHorizontalBox)
 					+ SHorizontalBox::Slot().AutoWidth().Padding(4.f, 0.f)
 					[
-						SNew(SYFNeoButton).Label(Ctx.MatchMgr && Ctx.MatchMgr->IsTrainingSandbox() ? TEXT("返回训练中心（不记战绩）") : TEXT("确认放弃比赛（不计入成绩）"))
+						SNew(SYFNeoButton).Label(Ctx.MatchMgr && Ctx.MatchMgr->IsTrainingSandbox() ? TEXT("返回训练中心（不记战绩）") : TEXT("确认弃赛 · 判负 0 : 3"))
 						.Variant(EYFButtonVariant::Danger).MinHeight(40.f).FontSize(11)
 						.OnClicked(FOnClicked::CreateLambda([Ctx]()
 						{
 							Ctx.State->bPauseConfirmForfeit = false;
 							Ctx.State->PauseSubTab = EPauseSubTab::Menu;
 							const bool bWasTrain = Ctx.MatchMgr && Ctx.MatchMgr->IsTrainingSandbox();
-							if (Ctx.MatchMgr) Ctx.MatchMgr->EndMatchAndReturnToHub(false);
+							if (Ctx.MatchMgr) Ctx.MatchMgr->ForfeitMatch();
 							if (bWasTrain) Ctx.Navigate(EYFPage::Training);
 							else Ctx.Refresh();
 							return FReply::Handled();
@@ -2201,10 +2290,14 @@ TSharedRef<SWidget> YFBuildMatchSettlementOverlay(const FYFViewCtx& Ctx, bool bH
 							.OnClicked(FOnClicked::CreateLambda([Ctx]() { Ctx.State->bShowHalfTimeSquad = false; Ctx.State->SelectedSubBenchOwnedIdx = -1; Ctx.Refresh(); return FReply::Handled(); }))
 						]
 						+ SHorizontalBox::Slot().FillWidth(1.f).VAlign(VAlign_Center)
-						[ SNew(STextBlock).Text(FText::FromString(TEXT("节间休息 · 阵容与换人调整"))).Font(FYFStyle::Font(17, true)).ColorAndOpacity(FYFStyle::Lime()) ]
+						[ SNew(STextBlock).Text_Lambda([Weak=TWeakObjectPtr<AFootballMatchManager>(Mgr)](){
+                            if (!Weak.IsValid()) return FText::GetEmpty();
+                            const auto& G=Weak->GetSimWorld();
+                            return FText::FromString(G.Half==1?FString::Printf(TEXT("阵容与换人  ·  %d 秒后自动开球"),(G.IntervalTicks+59)/60):FString(TEXT("阵容与换人")));
+                        }).Font(FYFStyle::Font(17, true)).ColorAndOpacity(FYFStyle::Lime()) ]
 						+ SHorizontalBox::Slot().AutoWidth()
 						[
-							SNew(SYFNeoButton).Label(Mgr->GetSimWorld().ResumeRequested ? TEXT("倒计时后开球") : Mgr->GetSimWorld().ShootoutDue()?TEXT("进入点球决胜"):TEXT("准备继续")).HasIcon(true).Icon(EYFIcon::Play)
+							SNew(SYFNeoButton).Label(Mgr->GetSimWorld().Half==1?TEXT("立即开始下半场"):Mgr->GetSimWorld().ShootoutDue()?TEXT("进入点球决胜"):TEXT("立即继续")).HasIcon(true).Icon(EYFIcon::Play)
 							.Variant(EYFButtonVariant::Lime).MinHeight(38.f).FontSize(12)
 							.OnClicked(FOnClicked::CreateLambda([Ctx]()
 							{
@@ -2281,7 +2374,7 @@ TSharedRef<SWidget> YFBuildMatchSettlementOverlay(const FYFViewCtx& Ctx, bool bH
                     const auto Clock=FormatClockMMSS(Game);
                     if (Game.Phase!=YSim::EMatchPhase::HalfTime) return FText::FromString(Clock);
                     return FText::FromString(Clock + (Game.IntervalTicks>0 ?
-                        FString::Printf(TEXT("   ·   休息还剩 %d 秒"),(Game.IntervalTicks+59)/60) :
+                        (Game.Half==1 ? FString::Printf(TEXT("   ·   %d 秒后自动开球"),(Game.IntervalTicks+59)/60) : FString(TEXT("   ·   可继续比赛"))) :
                         FString(TEXT("   ·   可继续比赛"))));
                 }).Font(FYFStyle::Font(11, true)).ColorAndOpacity(FYFStyle::Lavender()) ]
 			]
@@ -2831,7 +2924,7 @@ TSharedRef<SWidget> YFBuildMatchSettlementOverlay(const FYFViewCtx& Ctx, bool bH
 		];
 		Footer->AddSlot().AutoWidth()
 		[
-			SNew(SYFNeoButton).Label(Mgr->GetSimWorld().ResumeRequested ? TEXT("倒计时后开球") : Mgr->GetSimWorld().ShootoutDue()?TEXT("进入点球决胜"):TEXT("准备继续")).HasIcon(true).Icon(EYFIcon::Play)
+			SNew(SYFNeoButton).Label(Mgr->GetSimWorld().Half==1?TEXT("立即开始下半场"):Mgr->GetSimWorld().ShootoutDue()?TEXT("进入点球决胜"):TEXT("立即继续")).HasIcon(true).Icon(EYFIcon::Play)
 			.Variant(EYFButtonVariant::Lime).MinWidth(156.f).MinHeight(42.f).FontSize(13)
 			.OnClicked(FOnClicked::CreateLambda([Ctx]()
 			{
@@ -2937,12 +3030,12 @@ TSharedRef<SWidget> YFBuildLiveMatchHUD(const FYFViewCtx& Ctx)
         .Visibility_Lambda([WeakMgr]() {
             if (!WeakMgr.IsValid() || WeakMgr->IsMatchPaused()) return EVisibility::Collapsed;
             const auto& W=WeakMgr->GetSimWorld();
-            const bool TakingPenalty=W.bIsPenaltyKick && W.Config.bHumanControlsHome &&
+            const bool TakingPenalty=W.bIsPenaltyKick && W.ControlsPlayer() &&
                 W.SetPieceTeam==0 && W.RestartStage==YSim::ERestartStage::Ready;
             if (!W.Shootout.Started && W.Phase!=YSim::EMatchPhase::HalfTime && W.Phase!=YSim::EMatchPhase::FullTime)
                 for (const auto& P:W.Players)
                     if (P.Care.Outside() || P.Care.Checking()) return EVisibility::HitTestInvisible;
-            return W.Ref.Countdown()>0 || W.CanWaitForOutlet() || TakingPenalty ?
+            return W.Ref.Countdown()>0 || W.CanWaitForOutlet() || W.AwaitingRestartInput() || TakingPenalty ?
                 EVisibility::HitTestInvisible:EVisibility::Collapsed;
         })
         [
@@ -2951,6 +3044,12 @@ TSharedRef<SWidget> YFBuildLiveMatchHUD(const FYFViewCtx& Ctx)
                 if (!WeakMgr.IsValid()) return FText::GetEmpty();
                 const auto& W=WeakMgr->GetSimWorld();
                 const auto& Ref=W.Ref;
+                if (!Ref.Countdown() && W.AwaitingRestartInput())
+                {
+                    if (W.bIsPenaltyKick)
+                        return FText::FromString(TEXT("方向瞄准  ·  按住射门键蓄力，松开主罚"));
+                    return FText::FromString(TEXT("方向瞄准  ·  按住传球键蓄力，松开发球"));
+                }
                 if (!Ref.Countdown() && !W.CanWaitForOutlet())
                 {
                     FString Line;
@@ -2965,18 +3064,18 @@ TSharedRef<SWidget> YFBuildLiveMatchHUD(const FYFViewCtx& Ctx)
                             Line+=FString::Printf(TEXT("  离场 %d 秒"),(60*P.Care.TicksLeft+W.TicksPerMinute()-1)/W.TicksPerMinute());
                         else Line+=TEXT("  等待回场许可");
                     }
-                    if (!Line.IsEmpty() && !(W.bIsPenaltyKick && W.Config.bHumanControlsHome &&
+                    if (!Line.IsEmpty() && !(W.bIsPenaltyKick && W.ControlsPlayer() &&
                         W.SetPieceTeam==0 && W.RestartStage==YSim::ERestartStage::Ready))
                         return FText::FromString(Line);
                 }
                 if (W.bIsPenaltyKick)
                     return FText::FromString(TEXT("E  助跑变速  ·  助跑结束后佯踢将被出示黄牌"));
                 if (!Ref.Countdown())
-                    return FText::FromString(Ref.DelaySteps>0?TEXT("等待接应  ·  松开长传键发球"):
-                        TEXT("按住长传键 I / 手柄右面键等待接应"));
+                    return FText::FromString(Ref.Holding>=0?TEXT("方向移动  ·  传球键手抛  ·  长传键大脚"):
+                        TEXT("按住传球键蓄力，松开发球"));
                 return FText::FromString(FString::Printf(TEXT("%s  ·  %d 秒%s"),
                     Ref.Holding>=0?TEXT("门将持球"):TEXT("请尽快开球"),Ref.Countdown(),
-                    W.CanWaitForOutlet()?TEXT("  ·  松开发球"):TEXT("")));
+                    W.CanWaitForOutlet()?TEXT("  ·  按传球键发球"):TEXT("")));
             })
         ]
     ];
@@ -3179,7 +3278,28 @@ TSharedRef<SWidget> YFBuildLiveMatchHUD(const FYFViewCtx& Ctx)
 		]
 	];
 
-	// 4) Top-Right: Clean Pause Button
+	Live->AddSlot().HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(0.f,16.f,122.f,0.f)
+    [
+        SNew(SButton).IsFocusable(false).ContentPadding(FMargin(12.f,8.f))
+        .ButtonColorAndOpacity(FYFStyle::NavyDeep())
+        .Visibility_Lambda([WeakMgr]() {
+            return WeakMgr.IsValid() && !WeakMgr->WaitingForPeriodPanel()?EVisibility::Visible:EVisibility::Collapsed;
+        })
+        .OnClicked(FOnClicked::CreateLambda([WeakMgr]() {
+            if (WeakMgr.IsValid()) WeakMgr->ToggleControlModeInMatch();
+            return FReply::Handled();
+        }))
+        [
+            SNew(STextBlock).Font(FYFStyle::Font(11,true)).ColorAndOpacity(FYFStyle::Lime())
+            .Text_Lambda([WeakMgr](){
+                if (!WeakMgr.IsValid()) return FText::GetEmpty();
+                const auto& Game=WeakMgr->GetSimWorld();
+                return FText::FromString(Game.Config.bHumanControlsHome?TEXT("玩家操控  ⇄"):
+                    Game.ControlsPlayer()?TEXT("临时接管  ⇄"):TEXT("AI 托管  ⇄"));
+            })
+        ]
+    ];
+    // 4) Top-Right: Clean Pause Button
 	Live->AddSlot().HAlign(HAlign_Right).VAlign(VAlign_Top).Padding(FMargin(0.f, 16.f, 20.f, 0.f))
 	[
 		SNew(SYFNeoButton).Label(TEXT("暂停")).HasIcon(true).Icon(EYFIcon::Pause)
@@ -3214,7 +3334,8 @@ TSharedRef<SWidget> YFBuildLiveMatchHUD(const FYFViewCtx& Ctx)
     auto ReplayTools=SNew(SWrapBox).UseAllottedSize(true).PreferredSize(820.f)
         .HAlign(HAlign_Right).InnerSlotPadding(FVector2D(4,4))
         .Visibility_Lambda([WeakMgr](){
-            return WeakMgr.IsValid() && WeakMgr->ShowingReview()?EVisibility::SelfHitTestInvisible:EVisibility::Collapsed;
+            const auto* Clip=WeakMgr.IsValid()?WeakMgr->ReviewGraphic():nullptr;
+            return Clip && Clip->ShowOverlay()?EVisibility::SelfHitTestInvisible:EVisibility::Collapsed;
         });
     auto Tool=[&](int32 Action,const TCHAR* Label)
     {
@@ -3267,7 +3388,8 @@ TSharedRef<SWidget> YFBuildLiveMatchHUD(const FYFViewCtx& Ctx)
         SNew(SYFNeoButton).Label(TEXT("跳过回放  ↵")).FontSize(11).MinHeight(35)
         .Variant(EYFButtonVariant::Cream).ContentPadding(FMargin(14,6))
         .Visibility_Lambda([WeakMgr](){
-            return WeakMgr.IsValid() && WeakMgr->ShowingReview()?EVisibility::Visible:EVisibility::Collapsed;
+            const auto* Clip=WeakMgr.IsValid()?WeakMgr->ReviewGraphic():nullptr;
+            return Clip && Clip->ShowOverlay()?EVisibility::Visible:EVisibility::Collapsed;
         })
         .OnClicked(FOnClicked::CreateLambda([WeakMgr](){
             if (WeakMgr.IsValid()) WeakMgr->SkipReview();
