@@ -12,6 +12,20 @@ import (
 	"yfootball/internal/coord"
 )
 
+func setupTestRedis(t *testing.T) *miniredis.Miniredis {
+	t.Helper()
+	previous := coord.Client
+	redis := miniredis.RunT(t)
+	t.Setenv("REDIS_URL", "redis://"+redis.Addr())
+	t.Setenv("REDIS_NAMESPACE", "")
+	coord.Init()
+	t.Cleanup(func() {
+		coord.Client.Close()
+		coord.Client = previous
+	})
+	return redis
+}
+
 func TestBrowser(t *testing.T) {
 	if os.Getenv("YF_BROWSER") != "1" {
 		t.Skip()
@@ -41,10 +55,7 @@ func TestBrowser(t *testing.T) {
 	t.Setenv("ADMIN_PASSWORD", "")
 	t.Setenv("DATABASE_URL", "")
 	t.Setenv("LISTEN_ADDR", "")
-	redis := miniredis.RunT(t)
-	t.Setenv("REDIS_URL", "redis://"+redis.Addr())
-	coord.Init()
-	defer func() { coord.Client.Close(); coord.Client = nil }()
+	setupTestRedis(t)
 	t.Setenv("YF_ISOLATED", "1")
 	listener, e := net.Listen("tcp", "127.0.0.1:12344")
 	if e != nil {
@@ -69,9 +80,5 @@ func TestBrowser(t *testing.T) {
 	out, e := cmd.CombinedOutput()
 	if e != nil {
 		t.Fatalf("%s %v", out, e)
-	}
-	dispatch()
-	if !redis.Exists("yf::{catalog}:stream") {
-		t.Fatal("publication did not reach redis stream")
 	}
 }

@@ -61,8 +61,13 @@ func TestFlow(t *testing.T) {
 	prefix := "players/" + k + "/"
 	call(prefix+"draft", body, "0", 409)
 	digest := call(prefix+"preview", H{}, "1", 200)["digest"]
+	redis := setupTestRedis(t)
 	call(prefix+"publish", H{"Reason": "test", "Digest": "bad"}, "1", 409)
 	call(prefix+"publish", H{"Reason": "test", "Digest": digest}, "1", 200)
+	dispatch()
+	if !redis.Exists("yf::{catalog}:stream") {
+		t.Fatal("publication did not reach redis stream")
+	}
 	load()
 	ordinary := f
 	ordinary.Series = "普通"

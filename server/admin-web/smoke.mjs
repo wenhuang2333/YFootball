@@ -58,7 +58,7 @@ try {
 
   // Switch to reserved non-normal slot (King)
   await page.locator(".slot-card.series-King").click();
-  await page.getByText("预留槽位").waitFor();
+  await page.locator(".gal-empty").getByText("客户端暂无此系列卡面", { exact: true }).waitFor();
   await shot(page, "05-reserved-king.png");
 
   // Players 3-column workbench
