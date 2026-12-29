@@ -213,7 +213,7 @@ onUnmounted(endDrag);
       <img v-if="imgUrl" :src="imgUrl" class="cp-art" draggable="false" />
       <div v-else class="cp-empty">
         <span class="pill" :class="seriesBadgeClass(series)">{{ series }}</span>
-        <span class="mono" style="font-size: 11px; opacity: 0.7">3:4 NO ART</span>
+        <span class="mono" style="font-size: 11px; opacity: 0.7">{{ assetId ? '本地卡面 · ' + assetId.slice(0,8) : '未绑定卡面' }}</span>
       </div>
 
       <!-- Dynamic score layer always above effects (z-index: 5 > fx z-index: 2) -->

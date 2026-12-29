@@ -2,7 +2,6 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-LOCAL_CARDS="${LOCAL_CARD_DIR:-$(cd "$ROOT/.." && pwd)/card/普通卡}"
 
 cd "$ROOT/admin-web"
 if [ ! -x "node_modules/.bin/vite" ] || [ ! -d "node_modules/@rollup/rollup-darwin-arm64" ]; then
@@ -18,7 +17,6 @@ export LISTEN_ADDR="127.0.0.1:12344"
 export ADMIN_PASSWORD=""
 export DATABASE_URL=""
 export GAME_SERVICE_KEY=""
-export LOCAL_CARD_DIR="$LOCAL_CARDS"
 
 ./transcoder &
 TRANSCODER_PID=$!
@@ -41,7 +39,6 @@ fi
 echo "YFootball Admin Console"
 echo "  UI:     http://127.0.0.1:5173"
 echo "  API:    http://127.0.0.1:12344"
-echo "  Cards:  $LOCAL_CARD_DIR"
 echo "  Admin:  111 / 111"
 echo "  Player: 222 / 222"
 

@@ -421,17 +421,16 @@ func zoneLabelForRank(l LeagueV2, rank int) string {
 	return ""
 }
 
-func buildInitialClubStateForSelection(cl ClubV2, l LeagueV2) map[string]any {
-	roster := rostersV2Map[cl.TeamID]
-	owned := make([]map[string]any, 0, len(roster))
+func buildInitialClubStateForSelection(cl ClubV2, l LeagueV2, roster []RosterPlayerV2) map[string]any {
+	owned := make([]any, 0, len(roster))
 	for _, p := range roster {
 		owned = append(owned, map[string]any{
 			"id":               p.ID,
 			"team_id":          p.TeamID,
 			"name_cn":          p.NameCN,
 			"name_en":          p.NameEN,
-			"club_cn":          cl.NameCN,
-			"league_cn":        l.NameCN,
+			"club_cn":          p.ClubCN,
+			"league_cn":        p.LeagueCN,
 			"pos":              p.Pos,
 			"zone":             p.Zone,
 			"age":              p.Age,
@@ -477,6 +476,8 @@ func buildInitialClubStateForSelection(cl ClubV2, l LeagueV2) map[string]any {
 	return map[string]any{
 		"initialized":       true,
 		"club_selected":     true,
+		"club_locked":       true,
+		"first_win_ten":     "",
 		"user_club_id":      cl.TeamID,
 		"user_league_id":    l.LeagueID,
 		"user_club_name_cn": cl.NameCN,
@@ -499,7 +500,7 @@ func buildInitialClubStateForSelection(cl ClubV2, l LeagueV2) map[string]any {
 	}
 }
 
-func bindClubToUserLocked(u *PlayerUser, leagueID, clubID string) error {
+func bindClubToUserLocked(u *PlayerUser, leagueID, clubID, choice string) error {
 	l, ok := leaguesV2Map[leagueID]
 	if !ok || l.Tier != 1 {
 		return fmt.Errorf("请选择五大联赛或中超联赛（可选：113/119/116/110/122/130）")
@@ -508,12 +509,24 @@ func bindClubToUserLocked(u *PlayerUser, leagueID, clubID string) error {
 	if !ok || cl.LeagueID != leagueID || !cl.Selectable {
 		return fmt.Errorf("所选俱乐部不属于该联赛或不可选")
 	}
+	if choice == "" {
+		choice = homeVenue(u.ClubState)
+	}
+	if !knownVenue(choice) {
+		return fmt.Errorf("未知主场")
+	}
+	squad, err := starterSquad()
+	if err != nil {
+		return err
+	}
 	u.LeagueID = l.LeagueID
 	u.ClubID = cl.TeamID
 	u.ClubName = cl.NameCN
 	u.ClubLocked = true
-	venue := homeVenue(u.ClubState)
-	u.ClubState = buildInitialClubStateForSelection(cl, l)
+	venue := careerGround(clubID, choice)
+	initial := buildInitialClubStateForSelection(cl, l, squad)
+	mergeFirstWin(u.ClubState, initial)
+	u.ClubState = initial
 	u.ClubState["home_venue"] = venue
 	u.ZonePity = 0
 	u.FiveStarPity = 0
@@ -523,8 +536,9 @@ func bindClubToUserLocked(u *PlayerUser, leagueID, clubID string) error {
 
 func playerSelectClub(c *gin.Context) {
 	var p struct {
-		LeagueID string `json:"league_id"`
-		ClubID   string `json:"club_id"`
+		HomeVenue string `json:"home_venue"`
+		LeagueID  string `json:"league_id"`
+		ClubID    string `json:"club_id"`
 	}
 	if err := c.ShouldBindJSON(&p); err != nil {
 		fail(c, 400, "选队参数格式不正确")
@@ -542,7 +556,7 @@ func playerSelectClub(c *gin.Context) {
 		fail(c, 409, "本存档已绑定俱乐部并锁定；如需更换球队，请新建账号或先重置存档")
 		return
 	}
-	if err := bindClubToUserLocked(u, strings.TrimSpace(p.LeagueID), strings.TrimSpace(p.ClubID)); err != nil {
+	if err := bindClubToUserLocked(u, strings.TrimSpace(p.LeagueID), strings.TrimSpace(p.ClubID), p.HomeVenue); err != nil {
 		fail(c, 400, err.Error())
 		return
 	}
@@ -574,7 +588,9 @@ func playerResetClub(c *gin.Context) {
 	u.ClubName = "未选定俱乐部"
 	u.ClubLocked = false
 	venue := homeVenue(u.ClubState)
-	u.ClubState = defaultClubState(u.ClubName)
+	initial := defaultClubState(u.ClubName)
+	mergeFirstWin(u.ClubState, initial)
+	u.ClubState = initial
 	u.ClubState["home_venue"] = venue
 	u.Revision++
 	if save() != nil {

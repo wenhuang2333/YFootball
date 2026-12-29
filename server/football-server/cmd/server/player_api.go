@@ -204,6 +204,7 @@ func registerPlayerAPI(g *gin.RouterGroup) {
 	g.GET("/auth/me", playerMe)
 	g.GET("/player/state", playerGetState)
 	g.PUT("/player/state", playerPutState)
+	g.POST("/player/exchange", playerExchange)
 	g.POST("/gacha/pull", playerGachaPull)
 	g.POST("/events/:id/settle", playerEventSettle)
 }
@@ -244,6 +245,7 @@ func requirePlayerLocked(c *gin.Context, now time.Time) (*PlayerUser, string, bo
 	if u.ClubState == nil {
 		u.ClubState = defaultClubState(u.ClubName)
 	}
+	migrateCardKeys(u.ClubState)
 	return u, key, true
 }
 
@@ -259,7 +261,7 @@ func issuePlayerSessionLocked(u *PlayerUser, now time.Time) (string, time.Time) 
 
 func knownVenue(id string) bool {
 	switch id {
-	case "old_trafford", "bernabeu":
+	case "old_trafford", "bernabeu", "camp_nou", "munich", "san_siro", "wembley", "maracana":
 		return true
 	}
 	return false
@@ -345,12 +347,13 @@ func playerRegister(c *gin.Context) {
 	u.ClubState["home_venue"] = p.HomeVenue
 	// 可选：注册时直接携带 league_id + club_id 完成选队并锁定
 	if strings.TrimSpace(p.LeagueID) != "" && strings.TrimSpace(p.ClubID) != "" {
-		if err := bindClubToUserLocked(u, strings.TrimSpace(p.LeagueID), strings.TrimSpace(p.ClubID)); err != nil {
+		if err := bindClubToUserLocked(u, strings.TrimSpace(p.LeagueID), strings.TrimSpace(p.ClubID), p.HomeVenue); err != nil {
 			fail(c, 400, err.Error())
 			return
 		}
 	}
 	state.PlayerUsers[uname] = u
+	migrateCardKeys(u.ClubState)
 	tok, exp := issuePlayerSessionLocked(u, now)
 	if save() != nil {
 		load()
@@ -408,6 +411,7 @@ func playerLogin(c *gin.Context) {
 			delete(state.PlayerSessions, k)
 		}
 	}
+	migrateCardKeys(u.ClubState)
 	tok, exp := issuePlayerSessionLocked(u, now)
 	if save() != nil {
 		load()
@@ -501,6 +505,7 @@ func toInt64Any(v any, def int64) int64 {
 
 func playerPutState(c *gin.Context) {
 	var p struct {
+		Revision  int            `json:"revision"`
 		ClubState map[string]any `json:"club_state"`
 	}
 	if err := c.ShouldBindJSON(&p); err != nil || p.ClubState == nil {
@@ -521,14 +526,25 @@ func playerPutState(c *gin.Context) {
 	if !ok {
 		return
 	}
+	if p.Revision != 0 && p.Revision != u.Revision {
+		fail(c, 409, "云端版本已更新，请重新登录")
+		return
+	}
 	if ifMatch := strings.TrimSpace(c.GetHeader("If-Match")); ifMatch != "" && ifMatch != strconv.Itoa(u.Revision) {
 		fail(c, 409, "云端存档已被其他设备更新，请刷新同步")
 		return
 	}
-	// Preserve server-authoritative pity & balance if already initialized once and client sends stale values?
-	// During first bootstrap or club management updates, sync cleanly while updating club_name if valid.
+	// Releasing a player requires a current snapshot. A legacy client may
+	// still save tactics, but cannot replace a newer inventory after a draw.
+	if !validInventory(u.ClubState, p.ClubState, p.Revision > 0 || c.GetHeader("If-Match") != "") {
+		fail(c, 409, "账号球员清单已变化，请重新同步")
+		return
+	}
 	reconcileShirtNumbers(p.ClubState)
-	p.ClubState["home_venue"] = homeVenue(u.ClubState)
+	p.ClubState["home_venue"] = careerGround(u.ClubID, homeVenue(u.ClubState))
+	mergeFirstWin(u.ClubState, p.ClubState)
+	// Visits are server-issued. A normal save can neither grant nor remove one.
+	p.ClubState["venue_passes"] = u.ClubState["venue_passes"]
 	u.ClubState = p.ClubState
 	u.ClubState["initialized"] = true
 	if u.ClubLocked && u.ClubID != "" {
@@ -537,8 +553,13 @@ func playerPutState(c *gin.Context) {
 		u.ClubState["user_club_id"] = u.ClubID
 		u.ClubState["user_league_id"] = u.LeagueID
 		u.ClubState["user_club_name_cn"] = u.ClubName
-	} else if cn, ok := p.ClubState["user_club_name_cn"].(string); ok && strings.TrimSpace(cn) != "" && len([]rune(cn)) <= 24 {
-		u.ClubName = strings.TrimSpace(cn)
+	} else {
+		u.ClubState["club_selected"] = false
+		u.ClubState["club_locked"] = false
+		u.ClubState["user_club_id"] = ""
+		if cn, ok := p.ClubState["user_club_name_cn"].(string); ok && strings.TrimSpace(cn) != "" && len([]rune(cn)) <= 24 {
+			u.ClubName = strings.TrimSpace(cn)
+		}
 	}
 	u.ZonePity = int(toInt64Any(p.ClubState["zone_pity"], int64(u.ZonePity)))
 	u.FiveStarPity = int(toInt64Any(p.ClubState["five_star_pity"], int64(u.FiveStarPity)))
@@ -552,6 +573,7 @@ func playerPutState(c *gin.Context) {
 		"ok":             true,
 		"revision":       u.Revision,
 		"club_name":      u.ClubName,
+		"first_win_ten":  u.ClubState["first_win_ten"],
 		"zone_pity":      u.ZonePity,
 		"five_star_pity": u.FiveStarPity,
 		"server_now":     now,
@@ -680,7 +702,7 @@ func formCardToMap(itemID string, f *Form) map[string]any {
 		"star":             f.Stars,
 		"series":           f.Series,
 		"card_file":        "",
-		"art_url":          publicMediaURL(f.Asset, 360),
+		"art_key":          f.Asset,
 		"skills":           f.Innate,
 		"ai_traits":        f.AI,
 		"stats":            stats,
@@ -693,6 +715,7 @@ func formCardToMap(itemID string, f *Form) map[string]any {
 
 func playerGachaPull(c *gin.Context) {
 	var p struct {
+		FreeOnly       bool   `json:"free_only"`
 		PoolID         string `json:"pool_id"`
 		Count          int    `json:"count"`
 		Zone           string `json:"zone"` // ATT | MID | DEF | GK
@@ -723,6 +746,9 @@ func playerGachaPull(c *gin.Context) {
 	}
 
 	reqHash := hash("gacha", p.PoolID, p.Count, p.Zone)
+	if p.FreeOnly {
+		reqHash = hash(reqHash, "free")
+	}
 	if p.IdempotencyKey != "" {
 		if prev, exists := u.Receipts[p.IdempotencyKey]; exists {
 			if prev.Hash != reqHash {
@@ -737,6 +763,11 @@ func playerGachaPull(c *gin.Context) {
 	cs := u.ClubState
 	balance := toInt64Any(cs["balance_eur"], 380000)
 	ownedRaw, _ := cs["owned_players"].([]any)
+	free := p.PoolID == "normal" && p.Count == 10 && cs["first_win_ten"] == "ready"
+	if p.FreeOnly && !free {
+		fail(c, 409, "首胜十连已使用或尚未到账，请同步存档")
+		return
+	}
 
 	applyOwned := func(cardMap map[string]any) (bool, int64) {
 		cid := toInt64Any(cardMap["id"], 0)
@@ -747,7 +778,7 @@ func playerGachaPull(c *gin.Context) {
 				continue
 			}
 			esid, _ := em["server_card_id"].(string)
-			match := (sid != "" && esid == sid) || (sid == "" && cid > 0 && toInt64Any(em["id"], -1) == cid)
+			match := (sid != "" && esid == sid) || (sid == "" && esid == "" && cid > 0 && toInt64Any(em["id"], -1) == cid && em["name_cn"] == cardMap["name_cn"])
 			if match {
 				mv := toInt64Any(cardMap["market_value_eur"], 16000)
 				refund := max(int64(1500), mv/8)
@@ -768,10 +799,16 @@ func playerGachaPull(c *gin.Context) {
 		cost := int64(10000)
 		if p.Count == 10 {
 			cost = 90000
+			if free {
+				cost = 0
+			}
 		}
-		if balance < cost {
+		if !free && balance < cost {
 			fail(c, 400, "余额不足")
 			return
+		}
+		if free {
+			cs["first_win_ten"] = "spent"
 		}
 		targetZone := strings.ToUpper(p.Zone)
 		if targetZone != "ATT" && targetZone != "MID" && targetZone != "DEF" && targetZone != "GK" {
@@ -959,6 +996,7 @@ func playerGachaPull(c *gin.Context) {
 		"count":          p.Count,
 		"results":        results,
 		"balance_eur":    balance,
+		"first_win_ten":  cs["first_win_ten"],
 		"zone_pity":      u.ZonePity,
 		"five_star_pity": u.FiveStarPity,
 		"revision":       u.Revision,
@@ -1142,6 +1180,9 @@ func playerEventSettle(c *gin.Context) {
 	}
 
 	cs := u.ClubState
+	if won && p.Completed && (cs["first_win_ten"] == nil || cs["first_win_ten"] == "") && toInt64Any(cs["total_matches_won"], 0) == 0 {
+		cs["first_win_ten"] = "ready"
+	}
 	balance := toInt64Any(cs["balance_eur"], 380000) + rewardEur
 	cs["balance_eur"] = balance
 	if rewardEur > 0 {
@@ -1169,6 +1210,7 @@ func playerEventSettle(c *gin.Context) {
 		"all_clear":      allNow,
 		"reward_eur":     rewardEur,
 		"balance_eur":    balance,
+		"first_win_ten":  cs["first_win_ten"],
 		"stage_progress": progress[p.StageID],
 		"event_progress": progress,
 		"revision":       u.Revision,

@@ -104,6 +104,9 @@ func request(method, path, key string, body io.Reader) (map[string]any, error) {
 	return out, nil
 }
 func upload(root *os.Root, r *Row, batch string) error {
+	if r.Purpose == "card" {
+		return fmt.Errorf("卡面随客户端交付，禁止上传")
+	}
 	if r.Bytes < 1 || r.Bytes > 16<<20 {
 		return fmt.Errorf("超出大小限制")
 	}

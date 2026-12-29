@@ -45,7 +45,9 @@ func TestFlow(t *testing.T) {
 	call("assets", nil, "", 403)
 	token = call("auth/login", H{"User": "admin", "Password": "test-root-012345"}, "", 200)["token"].(string)
 	asset := strings.Repeat("a", 64)
-	state.Assets[asset] = "test.png"
+	previous := specialCards
+	specialCards = map[string]AssetMeta{asset: {ID: asset, Series: "Moment", Name: "test.png", Purpose: "card"}}
+	t.Cleanup(func() { specialCards = previous })
 	f := Form{Name: "Test", Pos: "CF", Asset: asset, Series: "Moment", Code: "001", Player: Player{Person: "test", English: "Test", Nation: "CN", Season: "2026", Height: 180, Weight: 75, Age: 23, Foot: "R", Weak: 3, Usage: 3, Stability: 3, Health: 3, Cap: 35, Points: 6, Mul: 13000, Familiar: map[string]int{}, Raw: map[string]float64{}, Growth: make([]int, 30)}}
 	for k := range fields {
 		f.Raw[k] = 60

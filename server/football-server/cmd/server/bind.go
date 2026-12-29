@@ -51,6 +51,10 @@ func binding(c *gin.Context, path, user string) bool {
 		}
 		seen[x.ID] = true
 		v := i.Versions[x.Version-1]
+		if v.Series != "" && v.Series != seriesFromKey(x.Asset) {
+			fail(c, 409, "卡面系列与球员不一致")
+			return true
+		}
 		diff = append(diff, H{"name": v.Name, "code": v.Code, "from": v.Asset, "to": x.Asset, "id": x.ID, "revision": x.Version + 1})
 	}
 	d := hash(user, p.Rows, diff)
@@ -65,6 +69,10 @@ func binding(c *gin.Context, path, user string) bool {
 	for _, x := range p.Rows {
 		i := state.Items[x.ID]
 		v := i.Versions[x.Version-1]
+		if v.Series != "" && v.Series != seriesFromKey(x.Asset) {
+			fail(c, 409, "卡面系列与球员不一致")
+			return true
+		}
 		v.Asset = x.Asset
 		i.Versions = append(i.Versions, v)
 		i.Edit++

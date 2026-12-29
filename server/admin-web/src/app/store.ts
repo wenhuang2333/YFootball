@@ -216,7 +216,7 @@ export const useAppStore = defineStore("app", {
       return item;
     },
     async loadImage(assetId: string, w = 360): Promise<string> {
-      if (!assetId || !this.token) return "";
+      if (!assetId || !this.token || /^[a-f0-9]{64}$/i.test(assetId)) return "";
       const cacheKey = `${assetId}:${w}`;
       if (this.images[cacheKey]) return this.images[cacheKey];
       const existing = this.loadingImages[cacheKey];

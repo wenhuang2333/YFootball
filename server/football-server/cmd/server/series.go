@@ -75,27 +75,27 @@ var (
 			DefaultMeta: SeriesMeta{ArtMode: "FULL_ART", LayoutKey: "league_full_art", OvrSafe: normalSafe, ShowPos: false, Ink: "white", Effect: "none", AccentTheme: "neutral"},
 		},
 		{
-			Key: "Moment", Label: "Moment", Category: "active", SourceKind: "admin_upload", History: false, AcademyOK: true,
+			Key: "Moment", Label: "Moment", Category: "active", SourceKind: "local_index", History: false, AcademyOK: true,
 			DefaultMeta: SeriesMeta{ArtMode: "FULL_ART", LayoutKey: "moment_full_art", OvrSafe: doc29Safe, ShowPos: false, Ink: "white", Effect: "edge-glow", AccentTheme: "lime-navy"},
 		},
 		{
-			Key: "Critical", Label: "Critical", Category: "active", SourceKind: "admin_upload", History: false, AcademyOK: true,
+			Key: "Critical", Label: "Critical", Category: "active", SourceKind: "local_index", History: false, AcademyOK: true,
 			DefaultMeta: SeriesMeta{ArtMode: "FULL_ART", LayoutKey: "critical_full_art", OvrSafe: doc29Safe, ShowPos: false, Ink: "white", Effect: "shimmer", AccentTheme: "pink-violet"},
 		},
 		{
-			Key: "Time", Label: "Time", Category: "history", SourceKind: "admin_upload", History: true, AcademyOK: false,
+			Key: "Time", Label: "Time", Category: "history", SourceKind: "local_index", History: true, AcademyOK: false,
 			DefaultMeta: SeriesMeta{ArtMode: "FULL_ART", LayoutKey: "time_full_art", OvrSafe: doc29Safe, ShowPos: false, Ink: "white", Effect: "edge-glow", AccentTheme: "indigo"},
 		},
 		{
-			Key: "History", Label: "History", Category: "history", SourceKind: "admin_upload", History: true, AcademyOK: false,
+			Key: "History", Label: "History", Category: "history", SourceKind: "local_index", History: true, AcademyOK: false,
 			DefaultMeta: SeriesMeta{ArtMode: "FULL_ART", LayoutKey: "history_full_art", OvrSafe: doc29Safe, ShowPos: false, Ink: "white", Effect: "shimmer", AccentTheme: "deep-purple"},
 		},
 		{
-			Key: "Glory", Label: "Glory", Category: "history", SourceKind: "admin_upload", History: true, AcademyOK: false,
+			Key: "Glory", Label: "Glory", Category: "history", SourceKind: "local_index", History: true, AcademyOK: false,
 			DefaultMeta: SeriesMeta{ArtMode: "FULL_ART", LayoutKey: "glory_full_art", OvrSafe: doc29Safe, ShowPos: false, Ink: "white", Effect: "shimmer", AccentTheme: "navy-gold"},
 		},
 		{
-			Key: "King", Label: "King", Category: "history", SourceKind: "admin_upload", History: true, AcademyOK: false,
+			Key: "King", Label: "King", Category: "history", SourceKind: "local_index", History: true, AcademyOK: false,
 			DefaultMeta: SeriesMeta{ArtMode: "FULL_ART", LayoutKey: "king_full_art", OvrSafe: doc29Safe, ShowPos: false, Ink: "white", Effect: "holo", AccentTheme: "royal-holo"},
 		},
 	}
@@ -197,6 +197,9 @@ func seriesCatalogPayload() H {
 }
 
 func seriesFromKey(k string) string {
+	if m, ok := specialCard(k); ok {
+		return m.Series
+	}
 	if m := state.AssetMeta[k]; m != nil && m.Series != "" {
 		return m.Series
 	}
@@ -279,19 +282,19 @@ func buildAssetCounts() (map[string]int, map[string]int) {
 
 	localMu.RLock()
 	bySeries["普通"] += len(localIdx.Items)
-	byPurpose["card"] += len(localIdx.Items)
+	byPurpose["card"] += len(localIdx.Items) + len(specialCards)
+	for _, m := range specialCards {
+		bySeries[m.Series]++
+	}
 	localMu.RUnlock()
 
 	for k := range state.Assets {
 		p := assetPurposeFromKey(k)
-		byPurpose[p]++
 		if p == "card" {
-			s := "Moment"
-			if m := state.AssetMeta[k]; m != nil && m.Series != "" {
-				s = m.Series
-			}
-			bySeries[s]++
+			continue
 		}
+		byPurpose[p]++
+
 	}
 	return bySeries, byPurpose
 }
@@ -300,7 +303,10 @@ func assetExists(k string) bool {
 	if k == "" {
 		return false
 	}
-	if state.Assets[k] != "" {
+	if _, ok := specialCard(k); ok {
+		return true
+	}
+	if state.Assets[k] != "" && assetPurposeFromKey(k) != "card" {
 		return true
 	}
 	_, ok := lookupLocalCard(k)
@@ -308,6 +314,9 @@ func assetExists(k string) bool {
 }
 
 func assetDisplayName(k string) string {
+	if m, ok := specialCard(k); ok {
+		return m.Name
+	}
 	if v := state.Assets[k]; v != "" {
 		return v
 	}

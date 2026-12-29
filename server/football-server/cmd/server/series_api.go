@@ -16,7 +16,7 @@ func seriesAdmin(c *gin.Context, path, user string) bool {
 			fail(c, 403, "缺少素材权限")
 			return true
 		}
-		idx, err := rescanLocalCards(localCardRoot())
+		idx, err := rescanLocalCards(resolveUEContentPath("Data/card_art.tsv"))
 		if err != nil {
 			fail(c, 400, err.Error())
 			return true
@@ -25,7 +25,7 @@ func seriesAdmin(c *gin.Context, path, user string) bool {
 			"time":   time.Now().UTC(),
 			"user":   user,
 			"action": path,
-			"reason": "重扫普通卡目录",
+			"reason": "重读客户端卡图索引",
 			"receipt": H{
 				"request_id": id(),
 				"count":      len(idx.Items),
@@ -116,7 +116,9 @@ func seriesAdmin(c *gin.Context, path, user string) bool {
 		existing := state.AssetMeta[assetID]
 		if existing == nil {
 			existing = &AssetMeta{ID: assetID, Name: assetDisplayName(assetID)}
-			if _, isLocal := lookupLocalCard(assetID); isLocal {
+			if entry, ok := specialCard(assetID); ok {
+				existing = &entry
+			} else if _, isLocal := lookupLocalCard(assetID); isLocal {
 				existing.SourceKind = "local_index"
 				existing.Series = "普通"
 				existing.Category = "active"
@@ -127,8 +129,8 @@ func seriesAdmin(c *gin.Context, path, user string) bool {
 			}
 		}
 		if req.Series != "" {
-			if existing.SourceKind == "local_index" && req.Series != "普通" {
-				fail(c, 400, "本地普通卡索引不可变更为非普通系列")
+			if assetPurposeFromKey(assetID) == "card" && req.Series != seriesFromKey(assetID) {
+				fail(c, 400, "卡面系列由客户端索引指定")
 				return true
 			}
 			spec, ok := findSeries(req.Series)

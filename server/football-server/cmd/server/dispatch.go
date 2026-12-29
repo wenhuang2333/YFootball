@@ -49,7 +49,7 @@ func dispatch() {
 	syncState()
 	relay()
 	for _, u := range state.Uploads {
-		if u.Status != "QUEUED" {
+		if u.Status != "QUEUED" || u.Purpose == "card" {
 			continue
 		}
 		if u.Attempt == "" {
@@ -67,11 +67,8 @@ func dispatch() {
 			}
 			continue
 		}
-		expected := u.SHA
-		if u.Purpose != "card" {
-			expected += "-" + u.Purpose
-		}
-		required := map[string]int{"card": 4, "portrait": 1, "badge": 1, "event": 2, "banner": 2}
+		expected := u.SHA + "-" + u.Purpose
+		required := map[string]int{"portrait": 1, "badge": 1, "event": 2, "banner": 2}
 		if result.Error != "" || result.Asset != expected || len(result.Variants) != required[u.Purpose] {
 			u.Error = result.Error
 			if u.Error == "" {
@@ -92,21 +89,12 @@ func dispatch() {
 					maxW, maxH = vr.Width, vr.Height
 				}
 			}
-			series := u.Series
-			cat := u.Category
-			if u.Purpose == "card" && series == "" {
-				series = "Moment"
-				cat = "active"
-			}
-			if u.Purpose != "card" && cat == "" {
-				cat = "system"
-			}
 			meta := &AssetMeta{
 				ID:         u.Asset,
 				Name:       url.PathEscape(u.Name),
 				SourceKind: "admin_upload",
-				Category:   cat,
-				Series:     series,
+				Category:   "system",
+
 				Purpose:    u.Purpose,
 				Width:      maxW,
 				Height:     maxH,
@@ -116,17 +104,6 @@ func dispatch() {
 				ArtMode:    "FULL_ART",
 				LayoutKey:  u.LayoutKey,
 				SeriesMeta: u.SeriesMeta,
-			}
-			if u.Purpose == "card" {
-				eff := effectiveSeriesMeta(series)
-				merged := mergeSeriesMeta(eff, u.SeriesMeta)
-				if u.LayoutKey != "" {
-					merged.LayoutKey = u.LayoutKey
-				}
-				meta.LayoutKey = merged.LayoutKey
-				meta.ArtMode = merged.ArtMode
-				meta.OvrSafe = &merged.OvrSafe
-				meta.SeriesMeta = &merged
 			}
 			state.AssetMeta[u.Asset] = meta
 		}

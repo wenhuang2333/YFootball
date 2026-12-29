@@ -51,7 +51,7 @@ func staging(c *gin.Context, k string) {
 		return
 	}
 	u := state.Uploads[t.ID]
-	if u == nil || u.Status != "PENDING" {
+	if u == nil || u.Purpose == "card" || u.Status != "PENDING" {
 		fail(c, 409, "上传状态失效")
 		return
 	}
@@ -95,7 +95,7 @@ func uploads(c *gin.Context, path, user string) bool {
 	parts := strings.Split(path, "/")
 	if len(parts) == 3 && c.Request.Method == "GET" {
 		u := state.Uploads[parts[2]]
-		if u == nil || u.User != user {
+		if u == nil || u.User != user || u.Purpose == "card" {
 			fail(c, 404, "上传不存在")
 		} else {
 			c.JSON(200, u)
@@ -124,7 +124,11 @@ func uploads(c *gin.Context, path, user string) bool {
 	}
 	var out H
 	if path == "/assets" {
-		if p.Name == "" || len(p.Name) > 512 || p.Bytes <= 0 || p.Bytes > 16<<20 || !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(p.SHA) || !slices.Contains([]string{"card", "event", "banner", "portrait", "badge"}, p.Purpose) {
+		if p.Purpose == "card" {
+			fail(c, 400, "卡面随客户端发布，请从卡图索引选择")
+			return true
+		}
+		if p.Name == "" || len(p.Name) > 512 || p.Bytes <= 0 || p.Bytes > 16<<20 || !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(p.SHA) || !slices.Contains([]string{"event", "banner", "portrait", "badge"}, p.Purpose) {
 			fail(c, 400, "文件用途、大小或哈希无效")
 			return true
 		}
@@ -132,27 +136,12 @@ func uploads(c *gin.Context, path, user string) bool {
 			fail(c, 400, msg)
 			return true
 		}
-		series := strings.TrimSpace(p.Series)
-		category := "system"
-		if p.Purpose == "card" {
-			if series == "" {
-				series = "Moment"
-			}
-			spec, ok := findSeries(series)
-			if !ok {
-				fail(c, 400, "无效的卡牌系列")
-				return true
-			}
-			category = spec.Category
-		} else {
-			series = ""
-		}
-		u := &Upload{ID: id(), Name: p.Name, Purpose: p.Purpose, Series: series, Category: category, LayoutKey: p.LayoutKey, SeriesMeta: p.SeriesMeta, Bytes: p.Bytes, SHA: p.SHA, Batch: p.Batch, User: user, Status: "PENDING"}
+		u := &Upload{ID: id(), Name: p.Name, Purpose: p.Purpose, Category: "system", LayoutKey: p.LayoutKey, SeriesMeta: p.SeriesMeta, Bytes: p.Bytes, SHA: p.SHA, Batch: p.Batch, User: user, Status: "PENDING"}
 		state.Uploads[u.ID] = u
 		out = issueTicket(u)
 	} else if len(parts) == 4 {
 		u := state.Uploads[parts[2]]
-		if u == nil || u.User != user {
+		if u == nil || u.User != user || u.Purpose == "card" {
 			fail(c, 404, "上传不存在")
 			return true
 		}

@@ -41,16 +41,16 @@ try {
   await page.waitForTimeout(300);
   await shot(page, "02-dashboard.png");
 
-  // Assets page: verify 7-series slots + real card/普通卡 thumbnails load
+  // Assets page: verify 7-series slots + local card keys without media downloads
   await page.locator("aside").getByText("素材库").click();
   await page.locator(".gal-card").first().waitFor({ timeout: 20000 });
-  await page.locator(".gal-card img").first().waitFor({ timeout: 25000 });
+  await page.locator(".gal-card .gal-thumb").filter({hasText: /[a-f0-9]{10}/}).first().waitFor();
   await page.waitForTimeout(600);
   await shot(page, "03-assets.png");
 
-  // Open inspector on a real normal card to check CardPreview safe zone & contrast ratio
+  // Inspector uses an index reference on the admin site
   await page.locator(".gal-card").first().click();
-  await page.locator(".cp-stage img").first().waitFor({ timeout: 15000 });
+  await page.locator(".cp-stage .cp-empty").filter({hasText:"本地卡面"}).first().waitFor();
   await page.waitForTimeout(400);
   await shot(page, "04-inspector.png");
   await page.keyboard.press("Escape");

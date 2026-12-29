@@ -219,6 +219,10 @@ function setMainPos(p: string) {
 }
 
 function onPickAsset(asset: any) {
+  if (asset.series && form.value.Series !== asset.series) {
+    form.value.History = asset.category === "history";
+    setSeries(asset.series);
+  }
   form.value.Asset = asset.asset_id;
   if (asset.ovr_safe) {
     form.value.OvrSafe = { ...asset.ovr_safe };

@@ -45,7 +45,7 @@ async function fetchList() {
     items.value = res.items || [];
     total.value = res.total || 0;
     for (const it of items.value) {
-      store.loadImage(it.asset_id, props.purpose === "card" ? 180 : 360);
+      if (props.purpose !== "card") store.loadImage(it.asset_id, 360);
     }
   } finally {
     busy.value = false;
@@ -137,7 +137,7 @@ function pick(it: any) {
         >
           <div class="picker-thumb">
             <img v-if="store.getImage(it.asset_id, purpose === 'card' ? 180 : 360)" :src="store.getImage(it.asset_id, purpose === 'card' ? 180 : 360)" />
-            <span v-else class="mono" style="font-size: 10px; opacity: 0.6">…</span>
+            <span v-else class="mono" style="font-size: 10px; opacity: 0.6">{{ purpose === 'card' ? it.asset_id.slice(0,10) : '…' }}</span>
           </div>
           <div class="picker-meta">
             <div class="picker-name">{{ decodeName(it.name) }}</div>

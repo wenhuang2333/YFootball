@@ -42,8 +42,7 @@ const busy = ref(false);
 const scanning = ref(false);
 
 // Upload controls
-const uploadPurpose = ref("card");
-const uploadSeries = ref("Moment");
+const uploadPurpose = ref("banner");
 const uploadProgress = ref("");
 const failedFiles = ref<File[]>([]);
 const dragOver = ref(false);
@@ -96,7 +95,7 @@ async function fetchAssets() {
     if (res.series_counts) store.data.series_counts = res.series_counts;
     if (res.local_cards) store.data.local_cards = res.local_cards;
     for (const it of items.value) {
-      store.loadImage(it.asset_id, it.purpose === "card" ? 180 : 360);
+      if (it.purpose !== "card") store.loadImage(it.asset_id, 360);
     }
   } catch (e: any) {
     ElMessage.error(e.message);
@@ -152,7 +151,7 @@ async function handleUpload(files: File[]) {
       try {
         await store.uploadFile(f, {
           purpose: uploadPurpose.value,
-          series: uploadPurpose.value === "card" ? uploadSeries.value : "",
+
           batch,
         });
       } catch (e: any) {
@@ -198,7 +197,7 @@ async function saveAssetMeta() {
   if (!inspecting.value) return;
   try {
     await store.api(`assets/${inspecting.value.asset_id}/meta`, {
-      series: inspecting.value.source_kind === "local_index" ? "普通" : inspSeries.value,
+      series: inspecting.value.source_kind === "local_index" ? inspecting.value.series : inspSeries.value,
       art_mode: "FULL_ART",
       layout_key: inspLayout.value,
       ovr_safe: inspSafe.value,
@@ -297,10 +296,10 @@ async function runBind(commit: boolean) {
       <div class="row">
         <span class="pill navy mono">
           <HardDrive style="width: 12px; height: 12px" />
-          {{ (store.localCards.count || 0).toLocaleString() }} · {{ fmtBytes(store.localCards.bytes) }}
+          {{ (store.localCards.count || 0).toLocaleString() }} 张客户端卡面
         </span>
         <button v-if="store.can('asset.write')" :disabled="scanning" @click="rescan">
-          <RefreshCw :class="{ spin: scanning }" />重扫普通卡
+          <RefreshCw :class="{ spin: scanning }" />重读卡面索引
         </button>
         <button
           v-if="store.can('asset.write') && store.can('player.commit')"
@@ -346,7 +345,7 @@ async function runBind(commit: boolean) {
       </div>
     </div>
 
-    <!-- Upload Dropzone -->
+    <small>卡面由游戏客户端提供。按名称或编号绑定，上传区仅用于横幅、封面、队徽和肖像。</small>
     <div
       v-if="store.can('asset.write')"
       class="panel upload-zone"
@@ -359,15 +358,13 @@ async function runBind(commit: boolean) {
         <div class="row">
           <UploadCloud style="color: var(--violet); width: 22px; height: 22px" />
           <select v-model="uploadPurpose">
-            <option value="card">竖卡 3:4</option>
+
             <option value="banner">横幅 16:9</option>
             <option value="event">封面 16:9</option>
             <option value="badge">队徽 1:1</option>
             <option value="portrait">肖像 1:1</option>
           </select>
-          <select v-if="uploadPurpose === 'card'" v-model="uploadSeries">
-            <option v-for="s in NON_NORMAL_SERIES" :key="s" :value="s">{{ s }}</option>
-          </select>
+
           <label class="upload-btn">
             选择文件
             <input
@@ -428,7 +425,7 @@ async function runBind(commit: boolean) {
       >
         <div class="gal-thumb" :class="it.purpose !== 'card' ? 'wide' : ''">
           <img v-if="store.getImage(it.asset_id, it.purpose === 'card' ? 180 : 360)" :src="store.getImage(it.asset_id, it.purpose === 'card' ? 180 : 360)" />
-          <span v-else class="mono" style="font-size: 10px; color: #fff; opacity: 0.6">WEBP…</span>
+          <span v-else class="mono" style="font-size: 10px; color: #fff; opacity: 0.6">{{ it.purpose === 'card' ? it.asset_id.slice(0,10) : 'WEBP…' }}</span>
           <span
             v-if="it.source_kind === 'admin_upload'"
             class="gal-tag pill lime mono"
@@ -452,7 +449,7 @@ async function runBind(commit: boolean) {
       <div v-if="!items.length && !busy" class="gal-empty panel">
         <span class="pill" :class="seriesBadgeClass(seriesFilter)">{{ seriesFilter || "EMPTY" }}</span>
         <span class="mono" style="font-size: 12px; color: var(--muted)">
-          {{ seriesFilter && seriesFilter !== "普通" ? "预留槽位 · 待上传" : "无匹配结果" }}
+          {{ seriesFilter && seriesFilter !== "普通" ? "客户端暂无此系列卡面" : "无匹配结果" }}
         </span>
       </div>
     </div>

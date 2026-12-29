@@ -26,6 +26,15 @@ func TestBrowser(t *testing.T) {
 	if out, e := build.CombinedOutput(); e != nil {
 		t.Fatalf("%s %v", out, e)
 	}
+	cards, err := filepath.Abs("../../../../YFootball2027Unreal/Content/Data/card_art.tsv")
+	if err != nil {
+		t.Fatal(err)
+	}
+	previous, prior := localIdx, specialCards
+	t.Cleanup(func() { localIdx, specialCards = previous, prior })
+	if _, err := rescanLocalCards(cards); err != nil {
+		t.Fatal(err)
+	}
 	t.Chdir(folder)
 	os.Mkdir("data", 0700)
 	load()

@@ -195,6 +195,9 @@ func check(i *Item, f *Form, now time.Time) (string, string) {
 	}
 	switch i.Kind {
 	case "players":
+		if f.Asset != "" && f.Series != "" && f.Series != seriesFromKey(f.Asset) {
+			return "", "卡面系列与球员系列不一致"
+		}
 		return f.player(i)
 	case "rules":
 		bounds := map[string]int{"青训周期（天）": 365, "训练升级费用（欧元）": 10000000, "每级自由点": 10}

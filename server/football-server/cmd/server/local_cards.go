@@ -1,27 +1,18 @@
 package main
 
 import (
-	"bytes"
-	"crypto/sha256"
-	"encoding/json"
+	"bufio"
 	"fmt"
-	"image"
-	_ "image/jpeg"
-	_ "image/png"
-	"io/fs"
-	"net/http"
+	"log"
 	"os"
-	"path/filepath"
+	"path"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
 	"time"
 
-	"github.com/gen2brain/webp"
 	"github.com/gin-gonic/gin"
-	"golang.org/x/image/draw"
-	_ "golang.org/x/image/webp"
 )
 
 type LocalCard struct {
@@ -35,191 +26,86 @@ type LocalCard struct {
 }
 
 type LocalIndex struct {
-	Root      string            `json:"root"`
-	IndexedAt time.Time         `json:"indexed_at"`
-	TotalSize int64             `json:"total_size"`
-	ElapsedMs int64             `json:"elapsed_ms"`
-	Skipped   int               `json:"skipped"`
-	Folders   map[string]int    `json:"folders"`
-	Items     []LocalCard       `json:"items"`
-	byID      map[string]int    `json:"-"`
+	Root      string         `json:"root"`
+	IndexedAt time.Time      `json:"indexed_at"`
+	TotalSize int64          `json:"total_size"`
+	ElapsedMs int64          `json:"elapsed_ms"`
+	Skipped   int            `json:"skipped"`
+	Folders   map[string]int `json:"folders"`
+	Items     []LocalCard    `json:"items"`
+	byID      map[string]int `json:"-"`
 }
 
 var (
-	localMu       sync.RWMutex
-	localIdx      = LocalIndex{Folders: map[string]int{}, byID: map[string]int{}}
-	localCacheSem = make(chan struct{}, 4)
-	thumbLocksMu  sync.Mutex
-	thumbLocks    = map[string]*sync.Mutex{}
-
-	excludedCardDirs = map[string]bool{
-		"code":  true,
-		"样板与模板": true,
-		"空模板":   true,
-	}
+	localMu      sync.RWMutex
+	localIdx     LocalIndex
+	specialCards map[string]AssetMeta
 )
 
-func localCardRoot() string {
-	if env := strings.TrimSpace(os.Getenv("LOCAL_CARD_DIR")); env != "" {
-		return env
-	}
-	// Resolve relative to current working dir (football-server/) when present.
-	candidates := []string{
-		filepath.Join("..", "..", "card", "普通卡"),
-		filepath.Join("..", "card", "普通卡"),
-	}
-	for _, c := range candidates {
-		if st, err := os.Stat(c); err == nil && st.IsDir() {
-			abs, err := filepath.Abs(c)
-			if err == nil {
-				return abs
-			}
-			return c
-		}
-	}
-	return ""
-}
-
-func localCardKey(rel string) string {
-	return fmt.Sprintf("%x", sha256.Sum256([]byte("local:"+filepath.ToSlash(rel))))
-}
-
-func isImageExt(name string) bool {
-	switch strings.ToLower(filepath.Ext(name)) {
-	case ".jpg", ".jpeg", ".png", ".webp":
-		return true
-	}
-	return false
-}
-
+// The server can list and bind cards using the shipping index alone.
+// Only parse identifiers and names. Never resolve or open an artwork path.
 func initLocalCards() {
-	// Skip auto-scanning in isolated temp directories unless explicitly set via env.
-	if os.Getenv("LOCAL_CARD_DIR") == "" {
-		cwd, _ := os.Getwd()
-		if !strings.Contains(cwd, "football-server") {
-			return
-		}
+	if _, err := rescanLocalCards(resolveUEContentPath("Data/card_art.tsv")); err != nil {
+		log.Printf("card catalog unavailable: %v", err)
 	}
-	root := localCardRoot()
-	if root == "" {
-		return
-	}
-	cacheFile := filepath.Join("data", "local-cards-index.json")
-	if b, err := os.ReadFile(cacheFile); err == nil {
-		var cached LocalIndex
-		if json.Unmarshal(b, &cached) == nil && cached.Root == root && len(cached.Items) > 0 {
-			cached.byID = make(map[string]int, len(cached.Items))
-			for idx, item := range cached.Items {
-				cached.byID[item.ID] = idx
-			}
-			localMu.Lock()
-			localIdx = cached
-			localMu.Unlock()
-			return
-		}
-	}
-	_, _ = rescanLocalCards(root)
 }
-
-func rescanLocalCards(root string) (LocalIndex, error) {
-	if root == "" {
-		root = localCardRoot()
-	}
-	if root == "" {
-		return LocalIndex{}, fmt.Errorf("未找到 card/普通卡 目录，可设置 LOCAL_CARD_DIR")
-	}
+func rescanLocalCards(file string) (LocalIndex, error) {
 	start := time.Now()
-	items := make([]LocalCard, 0, 30000)
-	folders := map[string]int{}
-	var totalSize int64
-	skipped := 0
-
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
-		if err != nil {
-			skipped++
-			return nil
-		}
-		name := d.Name()
-		if d.IsDir() {
-			if p == root {
-				return nil
-			}
-			if strings.HasPrefix(name, ".") || excludedCardDirs[name] {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		if strings.HasPrefix(name, ".") || !isImageExt(name) {
-			skipped++
-			return nil
-		}
-		rel, err := filepath.Rel(root, p)
-		if err != nil {
-			skipped++
-			return nil
-		}
-		rel = filepath.ToSlash(rel)
-		// Exclude root-level fallback portrait files (e.g. 默认肖像.png).
-		if !strings.Contains(rel, "/") {
-			skipped++
-			return nil
-		}
-		info, err := d.Info()
-		if err != nil || !info.Mode().IsRegular() {
-			skipped++
-			return nil
-		}
-		folder := strings.SplitN(rel, "/", 2)[0]
-		playerName, clubHint := parsePlayerFileName(name)
-		items = append(items, LocalCard{
-			ID:       localCardKey(rel),
-			RelPath:  rel,
-			Folder:   folder,
-			Name:     playerName,
-			ClubHint: clubHint,
-			Bytes:    info.Size(),
-			MTime:    info.ModTime().Unix(),
-		})
-		folders[folder]++
-		totalSize += info.Size()
-		return nil
-	})
+	idx := LocalIndex{Root: "card_art.tsv", Folders: map[string]int{}, byID: map[string]int{}}
+	special := map[string]AssetMeta{}
+	f, err := os.Open(file)
 	if err != nil {
 		return LocalIndex{}, err
 	}
-	sort.Slice(items, func(i, j int) bool {
-		if items[i].Folder != items[j].Folder {
-			return items[i].Folder < items[j].Folder
+	defer f.Close()
+	scanner := bufio.NewScanner(f)
+	for scanner.Scan() {
+		parts := strings.Split(scanner.Text(), "\t")
+		if len(parts) != 4 {
+			return LocalIndex{}, fmt.Errorf("卡图索引格式错误")
 		}
-		return items[i].Name < items[j].Name || (items[i].Name == items[j].Name && items[i].RelPath < items[j].RelPath)
-	})
-	byID := make(map[string]int, len(items))
-	for i, it := range items {
-		byID[it.ID] = i
+		id, series, rel := parts[0], parts[1], parts[2]
+		if strings.HasPrefix(id, "blank-") {
+			continue
+		}
+		spec, ok := findSeries(series)
+		if len(id) != 64 || !ok {
+			return LocalIndex{}, fmt.Errorf("卡图编号或系列无效")
+		}
+		if series != "普通" {
+			special[id] = AssetMeta{ID: id, Series: series, Name: path.Base(rel), RelPath: rel, Category: spec.Category,
+				Purpose: "card", SourceKind: "local_index", Status: "READY"}
+			continue
+		}
+		rel = strings.TrimPrefix(rel, "普通卡/")
+		folder, _, _ := strings.Cut(rel, "/")
+		name, club := parsePlayerFileName(path.Base(rel))
+		idx.Items = append(idx.Items, LocalCard{ID: id, Name: name, ClubHint: club, RelPath: rel, Folder: folder})
+		idx.Folders[folder]++
 	}
-	idx := LocalIndex{
-		Root:      root,
-		IndexedAt: time.Now().UTC(),
-		TotalSize: totalSize,
-		ElapsedMs: time.Since(start).Milliseconds(),
-		Skipped:   skipped,
-		Folders:   folders,
-		Items:     items,
-		byID:      byID,
+	if err := scanner.Err(); err != nil {
+		return LocalIndex{}, err
 	}
+	if len(idx.Items) == 0 {
+		return LocalIndex{}, fmt.Errorf("卡图索引为空")
+	}
+	sort.Slice(idx.Items, func(i, j int) bool { return idx.Items[i].RelPath < idx.Items[j].RelPath })
+	for i, item := range idx.Items {
+		idx.byID[item.ID] = i
+	}
+	idx.IndexedAt = time.Now().UTC()
+	idx.ElapsedMs = time.Since(start).Milliseconds()
 	localMu.Lock()
-	localIdx = idx
+	localIdx, specialCards = idx, special
 	localMu.Unlock()
-
-	if os.MkdirAll("data", 0700) == nil {
-		if raw, e := json.Marshal(idx); e == nil {
-			tmp := filepath.Join("data", "local-cards-index.tmp")
-			if os.WriteFile(tmp, raw, 0600) == nil {
-				_ = os.Rename(tmp, filepath.Join("data", "local-cards-index.json"))
-			}
-		}
-	}
 	return idx, nil
+}
+
+func specialCard(id string) (AssetMeta, bool) {
+	localMu.RLock()
+	defer localMu.RUnlock()
+	m, ok := specialCards[id]
+	return m, ok
 }
 
 func lookupLocalCard(id string) (LocalCard, bool) {
@@ -237,7 +123,7 @@ func localSummary() H {
 	defer localMu.RUnlock()
 	return H{
 		"root":       localIdx.Root,
-		"count":      len(localIdx.Items),
+		"count":      len(localIdx.Items) + len(specialCards),
 		"bytes":      localIdx.TotalSize,
 		"size_label": formatBytes(localIdx.TotalSize),
 		"folders":    localIdx.Folders,
@@ -245,129 +131,6 @@ func localSummary() H {
 		"indexed_at": localIdx.IndexedAt,
 		"elapsed_ms": localIdx.ElapsedMs,
 	}
-}
-
-func lockForThumb(key string) *sync.Mutex {
-	thumbLocksMu.Lock()
-	defer thumbLocksMu.Unlock()
-	m, ok := thumbLocks[key]
-	if !ok {
-		m = &sync.Mutex{}
-		thumbLocks[key] = m
-	}
-	return m
-}
-
-func serveLocalCard(c *gin.Context, card LocalCard, cacheControl string) {
-	wStr := c.DefaultQuery("w", "360")
-	localMu.RLock()
-	rootPath := localIdx.Root
-	localMu.RUnlock()
-	if rootPath == "" {
-		fail(c, 404, "本地卡面目录未配置")
-		return
-	}
-	root, err := os.OpenRoot(rootPath)
-	if err != nil {
-		fail(c, 500, "无法打开本地卡面目录")
-		return
-	}
-	defer root.Close()
-
-	if wStr == "original" {
-		f, err := root.Open(filepath.FromSlash(card.RelPath))
-		if err != nil {
-			fail(c, 404, "卡面文件缺失")
-			return
-		}
-		defer f.Close()
-		var sniff [512]byte
-		n, _ := f.Read(sniff[:])
-		if _, err = f.Seek(0, 0); err != nil {
-			fail(c, 500, "读取失败")
-			return
-		}
-		c.Header("Cache-Control", cacheControl)
-		c.Header("X-Content-Type-Options", "nosniff")
-		c.DataFromReader(http.StatusOK, card.Bytes, http.DetectContentType(sniff[:n]), f, nil)
-		return
-	}
-
-	w := 360
-	switch wStr {
-	case "180":
-		w = 180
-	case "360":
-		w = 360
-	case "720":
-		w = 720
-	case "1440":
-		w = 1440
-	}
-
-	cacheDir := filepath.Join("data", "cache")
-	cachePath := filepath.Join(cacheDir, fmt.Sprintf("%s-%d.webp", card.ID, w))
-	c.Header("Cache-Control", cacheControl)
-	c.Header("X-Content-Type-Options", "nosniff")
-	if st, err := os.Stat(cachePath); err == nil && st.Size() > 0 && st.ModTime().Unix() >= card.MTime {
-		c.File(cachePath)
-		return
-	}
-
-	// Singleflight per (card, width) to avoid duplicate transcoding under scroll bursts.
-	lock := lockForThumb(fmt.Sprintf("%s:%d", card.ID, w))
-	lock.Lock()
-	defer lock.Unlock()
-
-	if st, err := os.Stat(cachePath); err == nil && st.Size() > 0 && st.ModTime().Unix() >= card.MTime {
-		c.File(cachePath)
-		return
-	}
-
-	select {
-	case localCacheSem <- struct{}{}:
-		defer func() { <-localCacheSem }()
-	case <-c.Request.Context().Done():
-		c.Status(499)
-		return
-	}
-
-	raw, err := root.ReadFile(filepath.FromSlash(card.RelPath))
-	if err != nil {
-		fail(c, 404, "卡面文件缺失")
-		return
-	}
-	src, _, err := image.Decode(bytes.NewReader(raw))
-	if err != nil {
-		fail(c, 422, "图像无法解码")
-		return
-	}
-	sb := src.Bounds()
-	sw, sh := sb.Dx(), sb.Dy()
-	if sw < 1 || sh < 1 {
-		fail(c, 422, "图像尺寸无效")
-		return
-	}
-	tw := min(w, sw)
-	th := max(1, tw*sh/sw)
-	dst := image.NewRGBA(image.Rect(0, 0, tw, th))
-	if tw <= 360 {
-		draw.BiLinear.Scale(dst, dst.Bounds(), src, sb, draw.Src, nil)
-	} else {
-		draw.CatmullRom.Scale(dst, dst.Bounds(), src, sb, draw.Src, nil)
-	}
-	var buf bytes.Buffer
-	if err := webp.Encode(&buf, dst); err != nil {
-		fail(c, 500, "WebP 编码失败")
-		return
-	}
-	if os.MkdirAll(cacheDir, 0700) == nil {
-		tmp := fmt.Sprintf("%s.%d.tmp", cachePath, time.Now().UnixNano())
-		if os.WriteFile(tmp, buf.Bytes(), 0600) == nil {
-			_ = os.Rename(tmp, cachePath)
-		}
-	}
-	c.Data(http.StatusOK, "image/webp", buf.Bytes())
 }
 
 func buildAssetMetaEntry(id string, refs map[string]int) (AssetMeta, bool) {
@@ -415,28 +178,27 @@ func buildAssetMetaEntry(id string, refs map[string]int) (AssetMeta, bool) {
 		return meta, true
 	}
 	rawName := state.Assets[id]
-	if rawName == "" {
+	local, indexed := specialCard(id)
+	if !indexed && (rawName == "" || assetPurposeFromKey(id) == "card") {
 		return AssetMeta{}, false
 	}
 	purpose := assetPurposeFromKey(id)
-	series := ""
-	cat := "system"
-	if purpose == "card" {
-		series = "Moment"
-		cat = "active"
-	}
 	meta := AssetMeta{
 		ID:         id,
 		Name:       rawName,
 		SourceKind: "admin_upload",
-		Category:   cat,
-		Series:     series,
-		Purpose:    purpose,
-		Status:     "READY",
-		RefCount:   refs[id],
+		Category:   "system",
+
+		Purpose:  purpose,
+		Status:   "READY",
+		RefCount: refs[id],
+	}
+	if indexed {
+		meta = local
+		meta.RefCount = refs[id]
 	}
 	if custom := state.AssetMeta[id]; custom != nil {
-		if custom.Series != "" {
+		if !indexed && custom.Series != "" {
 			meta.Series = custom.Series
 		}
 		if custom.Category != "" {
@@ -511,10 +273,26 @@ func queryAssetsPaginated(series, category, sourceKind, folder, purpose, q strin
 		total++
 	}
 
-	// Admin-uploaded assets first so newly uploaded special cards appear right at the top.
+	if sourceKind == "" || sourceKind == "local_index" {
+		localMu.RLock()
+		ids := make([]string, 0, len(specialCards))
+		for k := range specialCards {
+			ids = append(ids, k)
+		}
+		localMu.RUnlock()
+		sort.Strings(ids)
+		for _, k := range ids {
+			if m, ok := buildAssetMetaEntry(k, refs); ok {
+				add(m)
+			}
+		}
+	}
 	if sourceKind == "" || sourceKind == "admin_upload" {
 		ids := make([]string, 0, len(state.Assets))
 		for k := range state.Assets {
+			if assetPurposeFromKey(k) == "card" {
+				continue
+			}
 			ids = append(ids, k)
 		}
 		sort.Strings(ids)

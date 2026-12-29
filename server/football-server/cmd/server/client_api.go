@@ -52,7 +52,7 @@ func clientMeta(c *gin.Context) {
 }
 
 func publicMediaURL(assetID string, w int) string {
-	if assetID == "" {
+	if assetID == "" || assetPurposeFromKey(assetID) == "card" {
 		return ""
 	}
 	return fmt.Sprintf("/api/v1/media/%s?w=%d", assetID, w)
@@ -105,31 +105,29 @@ func clientCards(c *gin.Context) {
 			if total >= skip && len(out) < limit {
 				meta := resolveCardMeta(v)
 				out = append(out, H{
-					"id":           k,
-					"revision":     len(it.Versions),
-					"source_kind":  "published",
-					"series":       v.Series,
-					"category":     catKind,
-					"name":         v.Name,
-					"english":      v.English,
-					"club":         v.Club,
-					"nation":       v.Nation,
-					"season":       v.Season,
-					"code":         v.Code,
-					"pos":          v.Pos,
-					"zone":         v.Zone,
-					"stars":        v.Stars,
-					"ovr":          v.OVR,
-					"ovr_kind":     "base_ovr",
-					"art_mode":     meta.ArtMode,
-					"layout_key":   meta.LayoutKey,
-					"ovr_safe":     meta.OvrSafe,
-					"series_meta":  meta,
-					"art_url":      publicMediaURL(v.Asset, 360),
-					"detail_url":   publicMediaURL(v.Asset, 720),
-					"reveal_url":   publicMediaURL(v.Asset, 1440),
-					"thumb_url":    publicMediaURL(v.Asset, 180),
-					"academy_ok":   v.Academy,
+					"id":          k,
+					"revision":    len(it.Versions),
+					"source_kind": "published",
+					"series":      v.Series,
+					"category":    catKind,
+					"name":        v.Name,
+					"english":     v.English,
+					"club":        v.Club,
+					"nation":      v.Nation,
+					"season":      v.Season,
+					"code":        v.Code,
+					"pos":         v.Pos,
+					"zone":        v.Zone,
+					"stars":       v.Stars,
+					"ovr":         v.OVR,
+					"ovr_kind":    "base_ovr",
+					"art_mode":    meta.ArtMode,
+					"layout_key":  meta.LayoutKey,
+					"ovr_safe":    meta.OvrSafe,
+					"series_meta": meta,
+					"art_key":     v.Asset,
+
+					"academy_ok": v.Academy,
 				})
 			}
 			total++
@@ -175,10 +173,8 @@ func clientCards(c *gin.Context) {
 					"layout_key":  meta.LayoutKey,
 					"ovr_safe":    meta.OvrSafe,
 					"series_meta": meta,
-					"thumb_url":   publicMediaURL(lc.ID, 180),
-					"art_url":     publicMediaURL(lc.ID, 360),
-					"detail_url":  publicMediaURL(lc.ID, 720),
-					"reveal_url":  publicMediaURL(lc.ID, 1440),
+
+					"art_key": lc.ID,
 				})
 			}
 			total++
@@ -220,53 +216,52 @@ func clientCardDetail(c *gin.Context) {
 			catKind = "history"
 		}
 		out := H{
-			"id":              k,
-			"revision":        ver,
-			"source_kind":     "published",
-			"series":          v.Series,
-			"category":        catKind,
-			"history":         v.History,
-			"academy_ok":      v.Academy,
-			"name":            v.Name,
-			"english":         v.English,
-			"person":          v.Person,
-			"nation":          v.Nation,
-			"club":            v.Club,
-			"season":          v.Season,
-			"code":            v.Code,
-			"intro":           v.Intro,
-			"pos":             v.Pos,
-			"zone":            v.Zone,
-			"familiar":        v.Familiar,
-			"stars":           v.Stars,
-			"foot":            v.Foot,
-			"height":          v.Height,
-			"weight":          v.Weight,
-			"age":             v.Age,
-			"weak":            v.Weak,
-			"usage":           v.Usage,
-			"health":          v.Health,
-			"stability":       v.Stability,
-			"ovr":             v.OVR,
-			"ovr_kind":        "base_ovr",
-			"value_eur":       v.ValueEUR,
-			"salary":          v.Salary,
-			"V":               v.V, // L1 visible 30 only; D (232) deliberately omitted
-			"innate_skills":   v.Innate,
-			"learn_skills":    v.Learn,
-			"ai_traits":       v.AI,
-			"cap":             v.Cap,
-			"points_x2":       v.Points,
-			"growth_mul_bp":   v.Mul,
-			"vis_growth_bp":   v.Growth,
-			"art_mode":        meta.ArtMode,
-			"layout_key":      meta.LayoutKey,
-			"ovr_safe":        meta.OvrSafe,
-			"series_meta":     meta,
-			"thumb_url":       publicMediaURL(v.Asset, 180),
-			"art_url":         publicMediaURL(v.Asset, 360),
-			"detail_url":      publicMediaURL(v.Asset, 720),
-			"reveal_url":      publicMediaURL(v.Asset, 1440),
+			"id":            k,
+			"revision":      ver,
+			"source_kind":   "published",
+			"series":        v.Series,
+			"category":      catKind,
+			"history":       v.History,
+			"academy_ok":    v.Academy,
+			"name":          v.Name,
+			"english":       v.English,
+			"person":        v.Person,
+			"nation":        v.Nation,
+			"club":          v.Club,
+			"season":        v.Season,
+			"code":          v.Code,
+			"intro":         v.Intro,
+			"pos":           v.Pos,
+			"zone":          v.Zone,
+			"familiar":      v.Familiar,
+			"stars":         v.Stars,
+			"foot":          v.Foot,
+			"height":        v.Height,
+			"weight":        v.Weight,
+			"age":           v.Age,
+			"weak":          v.Weak,
+			"usage":         v.Usage,
+			"health":        v.Health,
+			"stability":     v.Stability,
+			"ovr":           v.OVR,
+			"ovr_kind":      "base_ovr",
+			"value_eur":     v.ValueEUR,
+			"salary":        v.Salary,
+			"V":             v.V, // L1 visible 30 only; D (232) deliberately omitted
+			"innate_skills": v.Innate,
+			"learn_skills":  v.Learn,
+			"ai_traits":     v.AI,
+			"cap":           v.Cap,
+			"points_x2":     v.Points,
+			"growth_mul_bp": v.Mul,
+			"vis_growth_bp": v.Growth,
+			"art_mode":      meta.ArtMode,
+			"layout_key":    meta.LayoutKey,
+			"ovr_safe":      meta.OvrSafe,
+			"series_meta":   meta,
+
+			"art_key": v.Asset,
+
 			"catalog_version": cat,
 			"server_now":      now,
 		}
@@ -292,24 +287,23 @@ func clientCardDetail(c *gin.Context) {
 		mu.Unlock()
 		c.Header("Cache-Control", "public, max-age=30")
 		c.JSON(http.StatusOK, H{
-			"id":              lc.ID,
-			"source_kind":     "local_index",
-			"series":          "普通",
-			"category":        "active",
-			"folder":          lc.Folder,
-			"rel_path":        lc.RelPath,
-			"name":            lc.Name,
-			"club":            lc.ClubHint,
-			"ovr":             nil,
-			"ovr_kind":        "unlinked",
-			"art_mode":        eff.ArtMode,
-			"layout_key":      eff.LayoutKey,
-			"ovr_safe":        eff.OvrSafe,
-			"series_meta":     eff,
-			"thumb_url":       publicMediaURL(lc.ID, 180),
-			"art_url":         publicMediaURL(lc.ID, 360),
-			"detail_url":      publicMediaURL(lc.ID, 720),
-			"reveal_url":      publicMediaURL(lc.ID, 1440),
+			"id":          lc.ID,
+			"source_kind": "local_index",
+			"series":      "普通",
+			"category":    "active",
+			"folder":      lc.Folder,
+			"rel_path":    lc.RelPath,
+			"name":        lc.Name,
+			"club":        lc.ClubHint,
+			"ovr":         nil,
+			"ovr_kind":    "unlinked",
+			"art_mode":    eff.ArtMode,
+			"layout_key":  eff.LayoutKey,
+			"ovr_safe":    eff.OvrSafe,
+			"series_meta": eff,
+
+			"art_key": lc.ID,
+
 			"catalog_version": cat,
 			"server_now":      now,
 		})
@@ -344,17 +338,17 @@ func clientPools(c *gin.Context) {
 			if tv := card(t); tv != nil {
 				meta := resolveCardMeta(*tv)
 				targets = append(targets, H{
-					"id":          t.ID,
-					"revision":    t.Rev,
-					"name":        tv.Name,
-					"series":      tv.Series,
-					"code":        tv.Code,
-					"pos":         tv.Pos,
-					"ovr":         tv.OVR,
-					"ovr_kind":    "base_ovr",
-					"prob_units":  t.Units,
-					"art_url":     publicMediaURL(tv.Asset, 360),
-					"thumb_url":   publicMediaURL(tv.Asset, 180),
+					"id":         t.ID,
+					"revision":   t.Rev,
+					"name":       tv.Name,
+					"series":     tv.Series,
+					"code":       tv.Code,
+					"pos":        tv.Pos,
+					"ovr":        tv.OVR,
+					"ovr_kind":   "base_ovr",
+					"prob_units": t.Units,
+					"art_key":    tv.Asset,
+
 					"ovr_safe":    meta.OvrSafe,
 					"series_meta": meta,
 				})
@@ -367,29 +361,29 @@ func clientPools(c *gin.Context) {
 			}
 		}
 		items = append(items, H{
-			"id":            k,
-			"version":       len(it.Versions),
-			"control_rev":   it.Control,
-			"state":         st,
-			"paused":        it.Paused,
-			"name":          v.Name,
-			"intro":         v.Intro,
-			"rules":         v.Rules,
-			"sort":          v.Sort,
-			"banner_url":    publicMediaURL(v.Asset, 1600),
-			"thumb_url":     publicMediaURL(v.Asset, 640),
-			"notice_at":     v.Notice,
-			"start_at":      v.Start,
-			"end_at":        v.End,
-			"price":         v.Price,
-			"ten_price":     v.Ten,
-			"target_units":  totalUnits,
+			"id":          k,
+			"version":     len(it.Versions),
+			"control_rev": it.Control,
+			"state":       st,
+			"paused":      it.Paused,
+			"name":        v.Name,
+			"intro":       v.Intro,
+			"rules":       v.Rules,
+			"sort":        v.Sort,
+			"banner_url":  publicMediaURL(v.Asset, 1600),
+
+			"notice_at":      v.Notice,
+			"start_at":       v.Start,
+			"end_at":         v.End,
+			"price":          v.Price,
+			"ten_price":      v.Ten,
+			"target_units":   totalUnits,
 			"ordinary_units": 10000000 - totalUnits,
-			"normal_count":  len(v.Ordinary),
-			"n4":            n4,
-			"n5":            len(v.Ordinary) - n4,
-			"ten_any_rate":  1 - math.Pow(1-float64(totalUnits)/10000000, 10),
-			"targets":       targets,
+			"normal_count":   len(v.Ordinary),
+			"n4":             n4,
+			"n5":             len(v.Ordinary) - n4,
+			"ten_any_rate":   1 - math.Pow(1-float64(totalUnits)/10000000, 10),
+			"targets":        targets,
 		})
 	}
 	sort.Slice(items, func(i, j int) bool {
@@ -447,7 +441,7 @@ func clientPoolDetail(c *gin.Context) {
 				"ovr":         tv.OVR,
 				"ovr_kind":    "base_ovr",
 				"prob_units":  t.Units,
-				"art_url":     publicMediaURL(tv.Asset, 360),
+				"art_key":     tv.Asset,
 				"ovr_safe":    meta.OvrSafe,
 				"series_meta": meta,
 			})
@@ -477,7 +471,7 @@ func clientPoolDetail(c *gin.Context) {
 				"stars":    ov.Stars,
 				"ovr":      ov.OVR,
 				"weight":   o.Units,
-				"art_url":  publicMediaURL(ov.Asset, 180),
+				"art_key":  ov.Asset,
 			})
 		}
 		ordTotal++
@@ -546,16 +540,16 @@ func clientEvents(c *gin.Context) {
 			counts["notice"] = counts["notice"].(int) + 1
 		}
 		items = append(items, H{
-			"id":           k,
-			"version":      len(it.Versions),
-			"control_rev":  it.Control,
-			"state":        st,
-			"paused":       it.Paused,
-			"name":         v.Name,
-			"intro":        v.Intro,
-			"sort":         v.Sort,
-			"cover_url":    publicMediaURL(v.Asset, 1600),
-			"thumb_url":    publicMediaURL(v.Asset, 640),
+			"id":          k,
+			"version":     len(it.Versions),
+			"control_rev": it.Control,
+			"state":       st,
+			"paused":      it.Paused,
+			"name":        v.Name,
+			"intro":       v.Intro,
+			"sort":        v.Sort,
+			"cover_url":   publicMediaURL(v.Asset, 1600),
+
 			"notice_at":    v.Notice,
 			"start_at":     v.Start,
 			"end_at":       v.End,
@@ -609,7 +603,7 @@ func clientEventDetail(c *gin.Context) {
 			if tv != nil {
 				name = tv.Name
 				series = tv.Series
-				art = publicMediaURL(tv.Asset, 180)
+				art = tv.Asset
 				meta = resolveCardMeta(*tv)
 			}
 			// L1 opponent projection: visible V (30) only, never D (232).
@@ -633,7 +627,7 @@ func clientEventDetail(c *gin.Context) {
 				"V":           sl.V,
 				"skills":      sl.Skills,
 				"traits":      sl.Traits,
-				"art_url":     art,
+				"art_key":     art,
 				"ovr_safe":    meta.OvrSafe,
 				"series_meta": meta,
 			})
@@ -700,8 +694,8 @@ func clientEventDetail(c *gin.Context) {
 }
 
 func isPubliclyReferencedAsset(assetID string, now time.Time) bool {
-	if _, ok := lookupLocalCard(assetID); ok {
-		return true
+	if assetPurposeFromKey(assetID) == "card" {
+		return false
 	}
 	for _, it := range state.Items {
 		if it.Disabled || len(it.Versions) == 0 {
@@ -728,12 +722,6 @@ func clientMedia(c *gin.Context) {
 	mu.Lock()
 	syncState()
 	now := time.Now().UTC()
-	lc, isLocal := lookupLocalCard(k)
-	if isLocal {
-		mu.Unlock()
-		serveLocalCard(c, lc, "public, max-age=86400")
-		return
-	}
 	if state.Assets[k] == "" || !isPubliclyReferencedAsset(k, now) {
 		mu.Unlock()
 		fail(c, 404, "资源不可用")
